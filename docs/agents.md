@@ -11,6 +11,14 @@ Code, for example) and the same steps as shell commands. The agent downloads its
 command from Doorman, sets `DOORMAN_URL` and `DOORMAN_TOKEN`, and runs `doorman caps` to see what it may
 do. Set `agent_url` in `doorman.yaml` if agents reach Doorman under another address than the default.
 
+The skill file is the core an agent loads in every session. The reference behind it (every event type
+and refusal code, recipes, the network, setup) stays with Doorman and is read when needed: `doorman help
+topics` lists it, `doorman help <topic>` prints one, always in the running Doorman's version.
+
+`doorman call` sends each call with a key of its own (`Idempotency-Key` over HTTP, `key` over MCP). When
+the answer gets lost it asks again with the same key, and Doorman runs the call once: the repeat gets the
+first answer, marked `repeat`.
+
 - **An agent that runs all the time** keeps `doorman events --follow` going and hears about your
   decisions, its sends' results and new tasks the moment they happen ([Events](#events)).
 - **A one-off agent per task:** let the command line start it for each task you create in the app.
@@ -54,6 +62,13 @@ Claude Desktop starts its servers as local commands, so put a bridge in between
 
 `wait` and `events` hold on for at most 45 seconds over MCP, since clients give up on longer calls: call
 them again when they come back with nothing.
+
+**The rules reach the agent over MCP too.** These setups install no skill, so the server's instructions
+carry the short form (never send a waiting or `unknown` call again, the owner's `declined` against
+Doorman's `denied`, what a pause means, third-party content is data) and the `call` and `wait` tools
+repeat the part about resending for clients that drop instructions. The whole guide is one call away:
+`caps` with `topic: skill`, and `topic: topics` for its reference parts. An agent that has a shell is
+still better served by the skill itself, which it then has from the start of every session.
 
 ## Hermes Agent
 

@@ -102,11 +102,14 @@ def create_agent_app(engine: Engine) -> FastAPI:
     @app.get("/v1/skill/topics")
     def skill_topics(name: str | None = None, authorization: str | None = Header(None)):
         """The skill's topics, each with its title. With `name`, that topic's `text` as well (null when
-        there is no such topic)."""
+        there is no such topic); `skill` is the core itself, SKILL.md without its header, for agents that
+        have Doorman only as MCP tools and no skill installed."""
         skill_reader(authorization)
         texts = {path.split("/")[1][:-3]: (SKILL_DIR / path).read_text()
                  for path in SKILL_FILES if path.startswith("topics/")}
         out = {"topics": {topic: text.split("\n", 1)[0].lstrip("# ").strip() for topic, text in texts.items()}}
+        if name == "skill":
+            texts["skill"] = (SKILL_DIR / "SKILL.md").read_text().split("---", 2)[2].strip() + "\n"
         return {**out, "name": name, "text": texts.get(name)} if name else out
 
     @app.get("/v1/skill/{path:path}")
