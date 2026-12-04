@@ -1,6 +1,8 @@
 """Configuration: a YAML file merged over defaults."""
 
 import copy
+import difflib
+import ipaddress
 import os
 from pathlib import Path
 from typing import Any
@@ -150,17 +152,78 @@ class Config(dict):
         return os.environ.get(env_name) if env_name else None
 
 
-class PluginsInConfig(Exception):
+class ConfigError(Exception):
+    """doorman.yaml has a setting Doorman doesn't know, or one of the wrong shape. Doorman doesn't start:
+    running on would quietly drop it, and a dropped `owner_allow_cidrs` opens the owner app to the agent."""
+
+
+class PluginsInConfig(ConfigError):
     """doorman.yaml defines plugins. They are set up in the owner app and live in doorman.db, so Doorman
     doesn't start: running on would quietly leave them out."""
 
 
+# Settings without a default of their own: each is read where it is used, and left out means "the app decides"
+# or the code's own default (guard.py, embedder.py, pseudonym.py, spotlight.py, agent_setup.py, server.py).
+EXTRA_KEYS = {"semantic", "pseudonymize", "spotlight", "agent_setup"}
+EXTRA_IN_SECTION = {"search_index": {"upkeep_seconds"}}
+NETWORK_LISTS = ("owner_allow_cidrs", "agent_forwarded_from")
+
+
+def _close(name: str, known) -> str:
+    match = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)
+    return f" (did you mean `{match[0]}`?)" if match else ""
+
+
+def check(data: dict) -> list[str]:
+    """What is wrong with the settings a doorman.yaml holds, one sentence each; [] when nothing is.
+
+    - a top-level key Doorman doesn't know;
+    - inside a section whose keys are all in DEFAULTS, a key that looks like a misspelling of one of them
+      (other keys there pass: a few are read without a default);
+    - a list, a section or a switch written as something else, and a network that isn't one."""
+    problems = []
+    known = set(DEFAULTS) | EXTRA_KEYS
+    for key, value in data.items():
+        if key not in known:
+            problems.append(f"`{key}` isn't a setting{_close(str(key), known)}")
+            continue
+        default = DEFAULTS.get(key)
+        if value is None:
+            continue  # `key:` with nothing after it: left at its default
+        if isinstance(default, dict) or key in ("semantic", "pseudonymize", "spotlight"):
+            if not isinstance(value, dict):
+                problems.append(f"`{key}` is a section (`{key}:` with its settings indented below it), "
+                                f"not {value!r}")
+            elif default:  # a section with fixed keys: a near miss of one of them is a typo
+                inside = set(default) | EXTRA_IN_SECTION.get(key, set())
+                for sub in value:
+                    if sub not in inside and _close(str(sub), inside):
+                        problems.append(f"`{key}.{sub}` isn't a setting{_close(str(sub), inside)}")
+        elif isinstance(default, list) and not isinstance(value, list):
+            problems.append(f"`{key}` is a list, like `{key}: [{value}]`, not {value!r}")
+        elif isinstance(default, bool) and not isinstance(value, bool):
+            problems.append(f"`{key}` is true or false, not {value!r}")
+        if key in NETWORK_LISTS and isinstance(value, list):
+            for network in value:
+                try:
+                    ipaddress.ip_network(str(network), strict=False)
+                except ValueError:
+                    problems.append(f"`{key}` lists {network!r}, which isn't a network like 192.168.1.0/24")
+    return problems
+
+
 def load(path: str | os.PathLike | None = None, overrides: dict | None = None) -> Config:
-    """doorman.yaml over the defaults. A `plugins:` block in it stops this with PluginsInConfig."""
+    """doorman.yaml over the defaults. A `plugins:` block in it stops this with PluginsInConfig, a key it
+    doesn't know or a value of the wrong shape with ConfigError (check)."""
     data: dict = {}
     if path:
         with open(path) as fh:
-            data = yaml.safe_load(fh) or {}
+            try:
+                data = yaml.safe_load(fh) or {}
+            except yaml.YAMLError as exc:
+                raise ConfigError(f"{path} isn't valid YAML: {exc}") from None
+        if not isinstance(data, dict):
+            raise ConfigError(f"{path} isn't a list of settings (`key: value` lines)")
     plugins = data.pop("plugins", None) or {}
     if plugins:
         names = ", ".join(sorted(map(str, plugins))) if isinstance(plugins, dict) else "?"
@@ -169,6 +232,12 @@ def load(path: str | os.PathLike | None = None, overrides: dict | None = None) -
             f"kept in doorman.db: remove the `plugins:` block from the file")
     if "plugins" in (overrides or {}):
         raise TypeError("plugins aren't configuration: put them into the database (Registry.put_plugin)")
+    problems = check(data)
+    if problems:
+        raise ConfigError(f"{path}: " + "; ".join(problems) + ". Fix the file: a setting Doorman can't read "
+                          "would otherwise be left out without a word")
+    # `key:` with nothing after it means "as it is by default", not "no section at all"
+    data = {key: value for key, value in data.items() if value is not None or DEFAULTS.get(key) is None}
     merged = _merge(DEFAULTS, data)
     merged = _merge(merged, overrides or {})
     config = Config(merged)

@@ -28,7 +28,7 @@ def _config_path(args) -> Path:
 def _load(path: Path) -> config.Config:
     try:
         return config.load(path)
-    except config.PluginsInConfig as exc:
+    except config.ConfigError as exc:
         sys.exit(f"refusing to start: {exc}")
 
 
