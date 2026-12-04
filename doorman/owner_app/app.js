@@ -115,26 +115,51 @@ function sentence(text) {
   return `${s.charAt(0).toUpperCase()}${s.slice(1)}${/[.!?…]$/.test(s) ? "" : "."}`;
 }
 
-const OFFLINE_TEXT = "No connection to Doorman. Nothing was sent or changed.";
+// What a call without an answer can honestly say. A read changes nothing, so a lost read is only that. Anything
+// else may have reached Doorman before its answer got lost (approving holds the call open while the send
+// runs): only Doorman knows, so the app never says "nothing happened" of it. The one exception is a device
+// that is offline for certain, where the call isn't even tried.
+const OFFLINE_TEXT = "No connection to Doorman.";
+const NOT_TRIED_TEXT = "You're offline, so this wasn't sent to Doorman. Nothing changed.";
+const UNSURE_TEXT = "No answer from Doorman, so it isn't clear whether this went through. Look before you try again.";
+// How long a call may take before the app stops waiting: a hung one must not leave a button spinning for
+// good. Changes get longer (a plugin's sign-in, a sync); a call says so itself when it holds on by design.
+const READ_MS = 30000, CHANGE_MS = 60000;
+let unsure = false;  // a change got no answer: the screen is fetched again once Doorman answers (reconnected)
 
-async function api(method, path, body) {
+// `opts.timeout`: this call's own limit in ms. `opts.quiet`: asked in the background (the Inbox watch), so a
+// lapsed session doesn't pull the owner to the login screen in the middle of something.
+async function api(method, path, body, opts = {}) {
+  const read = method === "GET";
   const options = { method, headers: { "X-Requested-With": "doorman" }, credentials: "same-origin" };
   if (body !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
-  let response;
-  try {
-    response = await fetch(path, options);
-  } catch (err) {  // no answer at all: offline, or Doorman unreachable. The browser's own words never show.
+  if (!read && navigator.onLine === false) {
     setOffline(true);
-    throw Object.assign(new Error(OFFLINE_TEXT), { code: "offline" });
+    throw Object.assign(new Error(NOT_TRIED_TEXT), { code: "offline" });
   }
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), opts.timeout || (read ? READ_MS : CHANGE_MS));
+  let response, text;
+  try {
+    response = await fetch(path, { ...options, signal: abort.signal });
+    text = await response.text();  // the body too: an answer cut off halfway is no answer
+  } catch (err) {  // no answer: offline, Doorman out of reach, or too slow. The browser's own words never show.
+    setOffline(true);
+    if (!read) unsure = true;
+    throw Object.assign(new Error(read ? OFFLINE_TEXT : UNSURE_TEXT), { code: "offline", unsure: !read });
+  } finally { clearTimeout(timer); }
   setOffline(false);
-  const data = await response.json().catch(() => ({}));
+  let data = {};
+  try { data = JSON.parse(text); } catch (_) { /* not JSON (a proxy's error page): the status says enough */ }
   // signed_out, which no server error uses: callers stay quiet on it (the login screen says why), and a plugin's
   // sign-in errors (code "login": "start again", "Google says: …") still reach the owner
-  if (response.status === 401) { toLogin(); throw Object.assign(new Error("Log in to carry on."), { code: "signed_out" }); }
+  if (response.status === 401) {
+    if (!opts.quiet) toLogin();
+    throw Object.assign(new Error("Log in to carry on."), { code: "signed_out" });
+  }
   if (!response.ok) {
     const reason = data.reason || data.error;
     const text = reason ? sentence(reason) : response.status >= 500 ? "Doorman couldn't answer just now. Try again in a moment."
@@ -162,13 +187,70 @@ function afterLogin(take = true) {
 }
 
 // Offline (or Doorman out of reach): a sticky red banner says so, and nothing that would send can be tapped.
+// It doesn't wait for the owner to try something: Doorman is asked again every few seconds (and at once on
+// Retry, or when the browser says it is back online), and the first answer takes the banner away.
+const RETRY_MS = 5000;
 let offline = false;
+let retryTimer = null;
 function setOffline(on) {
   on = on || navigator.onLine === false;
   if (on === offline) return;
   offline = on;
   document.getElementById("offline").hidden = !on;
   for (const b of document.querySelectorAll("[data-needs-net]")) b.disabled = on;
+  clearTimeout(retryTimer);
+  if (on) retryTimer = setTimeout(reconnect, RETRY_MS);
+  else setTimeout(reconnected);  // after the call that found Doorman again has finished its own work
+}
+
+// Asks Doorman something small. api() itself takes the banner away when an answer comes.
+async function reconnect() {
+  clearTimeout(retryTimer);
+  try { await api("GET", "/owner/auth/status", undefined, { timeout: 8000 }); } catch (_) { /* still away */ }
+  if (offline) retryTimer = setTimeout(reconnect, RETRY_MS);
+  return !offline;
+}
+
+// Doorman answers again. First the decisions whose answer got lost are looked up and said (settle); then the
+// screen is fetched again where it may show something that isn't so any more: an error, a change whose
+// answer never came, or a screen that follows Doorman anyway.
+async function reconnected() {
+  await settle();
+  if (loading) { unsure = false; return; }  // a screen is on its way already
+  if (!idle()) return;  // not under a sheet or over typed text: the Inbox watch tries again
+  if (unsure || view.querySelector(".problem")) { unsure = false; route(); } else refreshIfIdle();
+}
+
+// A decision (approve, deny, apply, revert) whose answer never came may still have been taken. `look()` asks
+// Doorman where the thing stands now and returns what the lost answer would have said, so the caller goes on
+// as if it had come. When that gets no answer either, the app says it doesn't know yet, and asks again as
+// soon as Doorman answers: `say(out)` then tells the owner what did happen.
+const UNSURE_YET = "No answer from Doorman. It isn't clear yet whether this went through: the app looks as soon as Doorman answers.";
+const unsettled = [];
+async function settled(call, look, say) {
+  try {
+    return await call();
+  } catch (err) {
+    if (!err.unsure) throw err;
+    try {
+      return await look();
+    } catch (again) {
+      if (again.code !== "offline") throw again;
+      unsettled.push({ look, say });
+      throw Object.assign(new Error(UNSURE_YET), { code: "offline", unsettled: true });
+    }
+  }
+}
+
+async function settle() {
+  for (const item of unsettled.splice(0)) {
+    try {
+      item.say(await item.look());
+    } catch (err) {
+      if (err.code === "offline") unsettled.push(item);  // away again: next time
+      else if (err.code !== "signed_out") toast(err.message, "error");
+    }
+  }
 }
 
 // One message at a time. A toast may carry one link (e.g. to the entry a send became); it then stays
@@ -637,14 +719,14 @@ function approvalWarnings(e) {
   return rows.length ? h("div", { class: "warns" }, rows) : null;
 }
 
+// Doorman holds an approve open for about 3 s while the send runs, so 30 s without an answer is no answer.
+const DECIDE_MS = 30000;
 function decide(approval, approve, note = "") {
-  if (!approve) return api("POST", `/owner/approvals/${approval.id}/decide`, note ? { approve: false, note } : { approve: false });
-  if (!approvalPasskey) {
-    // the hash ties the tap to exactly what this screen shows; a changed payload is refused
-    return api("POST", `/owner/approvals/${approval.id}/decide`, { approve: true, payload_hash: approval.payload_hash });
-  }
-  return signWithPasskey(`/owner/approvals/${approval.id}/options`)
-    .then((signed) => api("POST", `/owner/approvals/${approval.id}/decide`, { approve: true, ...signed }));
+  const send = (body) => api("POST", `/owner/approvals/${approval.id}/decide`, body, { timeout: DECIDE_MS });
+  if (!approve) return send(note ? { approve: false, note } : { approve: false });
+  // the hash ties the tap to exactly what this screen shows; a changed payload is refused
+  if (!approvalPasskey) return send({ approve: true, payload_hash: approval.payload_hash });
+  return signWithPasskey(`/owner/approvals/${approval.id}/options`).then((signed) => send({ approve: true, ...signed }));
 }
 
 // An approval that can't be decided any more (decided on another device or from a push, expired, changed
@@ -664,11 +746,37 @@ function staleText(err) {
   return null;
 }
 
+// An approval's status in the words Doorman uses when it refuses a late decision (DECIDED_ELSEWHERE).
+const APPROVAL_ENDED = { approved: "approved", denied: "declined", edited: "replaced by an edited version",
+  failed: "closed: the payload changed", expired: "expired" };
+const NOT_REACHED = "This is still waiting for you: Doorman has no decision on it.";
+
+// Where an approval stands after a decision whose answer got lost, as the answer the call would have given:
+// decided as the owner wanted (an approve with what its sends did so far), still waiting, or ended another way.
+async function lookAtDecision(approval, approve) {
+  const now = await api("GET", `/owner/approvals/${approval.id}`);
+  if (now.status === "pending") return { stale: NOT_REACHED, waiting: true };
+  if (now.status !== (approve ? "approved" : "denied")) return { stale: DECIDED_ELSEWHERE[APPROVAL_ENDED[now.status]] || "Already decided elsewhere." };
+  if (!approve) return { approval_id: approval.id, status: "denied", late: true };
+  const sends = await api("GET", `/owner/approvals/${approval.id}/results`);
+  return { approval_id: approval.id, status: "approved", results: sends.results, sending: !sends.done };
+}
+
+// What a decision did, said once Doorman could be asked again: the words a tap gets right away.
+function sayDecision(out, approval, approve, ctx) {
+  if (!out.waiting) clearPushes(approval.id);
+  if (out.stale) toast(out.stale, "info");
+  else if (approve) reportSends([out], ctx);
+  else toast("Your Deny did reach Doorman. Nothing went out.");
+}
+
 // Decides, or says why it can't be decided any more. A stale card never keeps a live Send button: the
-// screen is fetched again, which removes the card or shows how it ended.
-async function decideOrExplain(approval, approve, note) {
+// screen is fetched again, which removes the card or shows how it ended. An answer that got lost is looked
+// up (settled): the caller gets what Doorman did, never a guess. `ctx` is what sendOutcome needs to say it.
+async function decideOrExplain(approval, approve, note, ctx = {}) {
   try {
-    return await decide(approval, approve, note);
+    return await settled(() => decide(approval, approve, note), () => lookAtDecision(approval, approve),
+      (out) => sayDecision(out, approval, approve, ctx));
   } catch (err) {
     const stale = staleText(err);
     if (!stale) throw err;
@@ -678,8 +786,34 @@ async function decideOrExplain(approval, approve, note) {
 
 function explainStale(out, approval) {
   toast(out.stale, "info");
-  clearPushes(approval.id);
+  if (!out.waiting) clearPushes(approval.id);  // still waiting: its push stays
   route();
+}
+
+// Several approvals decided one after the other ("Send all 4", "Deny all 4"). One that changed or was
+// decided elsewhere is skipped and named, and the others still go. When one fails outright (Doorman refuses
+// it, or gives no answer), the rest aren't tried: `failed` is that error and `left` how many were never
+// sent to Doorman, so the owner hears what did go through and what didn't.
+async function decideEach(approvals, approve, note, ctx) {
+  const outs = [], stale = [];
+  for (const [i, a] of approvals.entries()) {
+    let out;
+    try {
+      out = await decideOrExplain(a, approve, note, ctx);
+    } catch (err) {
+      if (err.code === "signed_out") throw err;
+      return { outs, stale, failed: err, left: approvals.length - i - 1 };
+    }
+    if (out.stale) stale.push(out.stale); else outs.push(out);
+  }
+  return { outs, stale, failed: null, left: 0 };
+}
+
+// Why a run of decisions stopped, after what did go through: the one that failed, and how many weren't tried.
+function stoppedText(run) {
+  if (!run.failed) return "";
+  const rest = run.left ? ` ${run.left === 1 ? "One more wasn't" : `${run.left} more weren't`} tried.` : "";
+  return ` Then it stopped: ${run.failed.message}${rest}`;
 }
 
 // The pushes for approvals that are no longer waiting leave the notification tray: after a decision here,
@@ -774,33 +908,43 @@ async function denyWithNote(button, approvals, { m, change }, after) {
   if (!ok) return;
   const said = note.value.trim();
   act(button, async () => {
-    const outs = [];
-    for (const a of many) outs.push(await decideOrExplain(a, false, said));
-    return outs;
-  }, (outs) => {
-    for (const a of many) clearPushes(a.id);
-    if (outs.length === 1 && outs[0].stale) return explainStale(outs[0], many[0]);
-    const n = outs.filter((o) => !o.stale).length;
-    button.textContent = "Denied";
+    if (many.length === 1) return { outs: [await decideOrExplain(many[0], false, said)], stale: [], failed: null };
+    return decideEach(many, false, said, {});
+  }, (run) => {
+    if (many.length === 1 && run.outs[0].stale) return explainStale(run.outs[0], many[0]);
+    const n = run.outs.length;
+    for (const a of many.slice(0, n + run.stale.length)) clearPushes(a.id);
     const what = many.length > 1 ? `Denied ${plural(n, "send", "sends")}.` : "Denied.";
-    toast(said ? `${what} The agent gets your note.` : `${what} The agent learns you said no.`);
+    const told = !n ? "" : said ? " The agent gets your note." : " The agent learns you said no.";
+    const skipped = run.stale.length ? ` ${run.stale.length === 1 ? "One was" : `${run.stale.length} were`} decided already: ${run.stale[0]}` : "";
+    if (run.failed) {  // partway: what was denied, why it stopped, and the screen as Doorman has it now
+      toast(`${what}${told}${skipped}${stoppedText(run)}`, "error");
+      return route();
+    }
+    button.textContent = "Denied";
+    toast(`${what}${told}${skipped}`, skipped ? "info" : "");
     after("denied");
   });
 }
 
 const RECIPIENT_KEYS = ["to", "recipient", "recipients", "chat", "phone", "iban", "attendees"];
-// A send whose own fields name nobody (a post in a channel, a chat by its id, most MCP tools) says where it
-// goes another way: its summary and every field of its own (approvalCard's entryBlock).
+// A send whose own fields name nobody (a post in a channel, most MCP tools) says where it goes another
+// way: its summary, and its other fields before the text (approvalCard's entryBlock).
 const namesRecipient = (e) => RECIPIENT_KEYS.some((k) => present((e.args || {})[k]));
+// The field that names who gets a send: the first of RECIPIENT_KEYS it carries as text or a list.
+const recipientKey = (e) => RECIPIENT_KEYS.find((k) => {
+  const v = (e.args || {})[k];
+  return Array.isArray(v) ? v.length > 0 : typeof v === "string" && v !== "";
+});
+// A chat is an id in a send's fields (a WhatsApp JID). Doorman adds the name the plugin knew when the agent
+// asked (chat_name): the heading and the button say the name, and the id is listed on the card under it.
+const namedChat = (e) => (recipientKey(e) === "chat" && e.chat_name ? e.chat_name : null);
 
 // Who a send goes to: the "to" (or chat, number, account) of every entry, when they all agree.
 function recipientsOf(e) {
-  const a = e.args || {};
-  for (const k of RECIPIENT_KEYS) {
-    const v = a[k];
-    if (Array.isArray(v) && v.length) return v.map(String);
-    if (typeof v === "string" && v) return [v];
-  }
+  const k = recipientKey(e);
+  if (namedChat(e)) return [namedChat(e)];
+  if (k) return [e.args[k]].flat().map(String);
   return (e.untrusted_destinations || []).map((d) => d.value);
 }
 
@@ -837,7 +981,7 @@ function decisionButtons(approval, after) {
   if (approvalPasskey) approve.setAttribute("aria-label", `${sendText}, with your passkey`);
   else if (m) approve.setAttribute("aria-label", `${sendText} on ${m.server}`);
   const deny = h("button", { type: "button", "aria-label": m ? `Deny ${sendText} on ${m.server}` : to && !change ? `Deny the send to ${to}` : "Deny" }, "Deny");
-  approve.onclick = () => act(approve, () => decideOrExplain(approval, true), (out) => {
+  approve.onclick = () => act(approve, () => decideOrExplain(approval, true, "", { m, change, to }), (out) => {
     if (out.stale) return explainStale(out, approval);
     clearPushes(approval.id);
     const how = reportSends([out], { m, change, to });
@@ -860,35 +1004,62 @@ const fieldLabel = (k) => FIELD_LABELS[k] || (k.charAt(0).toUpperCase() + k.slic
 const present = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length);
 const valueText = (v) => (typeof v === "string" ? v : Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join(", ")
   : JSON.stringify(v, null, 2));
-// What the message view shows in a way of its own (besides the text): every other field is listed with
-// `rest`, for a send whose fields name no recipient, so where it goes is on screen.
+
+// A file a send carries is a reference in its fields: files:<path>, mail:<message-id>#<n>, upload:<sha256>.
+// Doorman opened each one when the agent asked and kept its name and size with the entry (checks.refs):
+// that is what the owner sees. Without it (an old entry), the reference in plain words, never a hash or an id.
+const filesOf = (e) => ((e.checks || {}).refs || []).filter((f) => f && typeof f.ref === "string");
+function fileName(ref, files = []) {
+  const known = files.find((f) => f.ref === ref);
+  if (known && known.name) return known.name;
+  const text = String(ref);
+  if (text.startsWith("upload:")) return "A file the agent uploaded";
+  const part = /^[a-z][a-z0-9_]*:.*#(\d+)$/.exec(text);
+  if (part) return `Attachment ${part[1]} of a mail`;
+  return text.replace(/^[a-z][a-z0-9_]*:/, "").split("/").pop() || text;
+}
+function fileText(ref, files = []) {
+  const size = (files.find((f) => f.ref === ref) || {}).size;
+  return `${fileName(ref, files)}${typeof size === "number" ? ` (${byteWords(size)})` : ""}`;
+}
+// A field's value as text; where it is one of the send's files (files.save's source), the file's name.
+const fieldText = (v, files = []) => (typeof v === "string" && files.some((f) => f.ref === v) ? fileText(v, files) : valueText(v));
+
+// What the message view shows in a way of its own (besides the text). Every other field is listed too,
+// so nothing a send carries stays off the card.
 const MESSAGE_KEYS = new Set(["to", "cc", "bcc", "subject", "attachments", "in_reply_to", "reply_to", "draft_id"]);
 
 // A send as what it is: a message with its recipients, subject, text and attachments. Anything without a
-// text (a calendar invitation, a payment) falls back to the plain field list. `rest`: the other fields too
-// (a channel, a chat id), first, as they say where the message goes.
+// text (a calendar invitation, a payment) falls back to the plain field list. Its other fields are listed
+// with the head: the ones that say where it goes (a chat's id, a number) before To and Subject, the rest
+// after; all of them first (`first`) for a send whose fields name no recipient, as they then say where it
+// goes. `hide`: the field the card's heading already shows in full. `files`: filesOf the entry.
 function messageView(args, opts = {}) {
   const a = args || {};
   const textKey = TEXT_KEYS.find((k) => typeof a[k] === "string");
   if (!textKey) return payloadList(a, opts);
-  const others = opts.rest ? Object.keys(a).filter((k) => k !== textKey && !MESSAGE_KEYS.has(k) && present(a[k]))
-    .map((k) => [k, fieldLabel(k)]) : [];
-  const heads = [...others, ...HEAD_KEYS.filter(([k]) => !(opts.hideTo && k === "to") && present(a[k]))];
+  const others = Object.keys(a).filter((k) => k !== textKey && !MESSAGE_KEYS.has(k) && k !== opts.hide && present(a[k]))
+    .map((k) => [k, fieldLabel(k)]);
+  const where = others.filter(([k]) => opts.first || DESTINATION_KEYS.includes(k));
+  const heads = [...where, ...HEAD_KEYS.filter(([k]) => k !== opts.hide && present(a[k])), ...others.filter((o) => !where.includes(o))];
+  const attached = Array.isArray(a.attachments) ? a.attachments : present(a.attachments) ? [a.attachments] : [];
   return h("div", { class: "mail-view" },
     heads.length ? h("dl", { class: "mail-head" }, heads.map(([k, label]) => h("div", {}, h("dt", {}, label),
-      h("dd", { class: k === "subject" ? "subject" : "" }, valueText(a[k]))))) : null,
+      h("dd", { class: k === "subject" ? "subject" : "" }, fieldText(a[k], opts.files))))) : null,
     h("div", { class: "mail-body" }, a[textKey] || h("span", { class: "muted" }, "(no text)")),
-    (a.attachments || []).length ? h("div", { class: "mail-files" }, a.attachments.map((f) => h("span", { class: "tag" }, icon("file", "sm"), String(f).split("/").pop()))) : null,
+    attached.length ? h("div", { class: "mail-files", role: "group", "aria-label": plural(attached.length, "attachment", "attachments") },
+      attached.map((f) => h("span", { class: "tag" }, icon("file", "sm"), fileText(f, opts.files)))) : null,
     a.in_reply_to || a.reply_to ? h("p", { class: "meta mail-note" }, "A reply in an existing thread.") : null,
     a.draft_id ? h("p", { class: "meta mail-note" }, "Your draft is deleted once it's sent.") : null);
 }
 
 function payloadList(args, opts = {}) {
-  const skip = new Set([...(opts.hideTo ? ["to"] : []), ...(opts.skip || [])]);
+  const skip = new Set([opts.hide, ...(opts.skip || [])]);
   const keys = Object.keys(args || {}).filter((k) => !skip.has(k) && present(args[k]));
   if (!keys.length) return null;
   return h("dl", { class: "payload" }, keys.map((k) => h("div", {}, h("dt", {}, fieldLabel(k)),
-    h("dd", { class: typeof args[k] === "string" ? "" : "mono" }, valueText(args[k])))));
+    h("dd", { class: typeof args[k] === "string" ? "" : "mono" },
+      k === "attachments" ? [args[k]].flat().map((f) => fileText(f, opts.files)).join(", ") : fieldText(args[k], opts.files)))));
 }
 
 // What leaves with a send, as the owner knows it: the note or file it points at (the plugin says what that
@@ -896,12 +1067,14 @@ function payloadList(args, opts = {}) {
 function whatGoesOut(e, opts = {}) {
   const a = e.args || {};
   const o = e.outgoing;
+  opts = { ...opts, files: filesOf(e) };
   if (!o) return messageView(a, opts);
   const own = TEXT_KEYS.find((k) => typeof a[k] === "string" && a[k].trim());
   return [h("div", { class: "goes-out" }, o.label ? h("div", { class: "label" }, o.label) : null,
       o.title ? h("div", { class: "title" }, o.title) : null, o.text ? h("div", { class: "text" }, o.text) : null),
     own ? h("div", { class: "goes-out" }, h("div", { class: "label" }, "Your message with it"), h("div", { class: "text" }, a[own])) : null,
-    opts.rest ? payloadList(a, { skip: [own] }) : null];
+    // its other fields too (Cc, a subject); the id it points with is what the block above shows in full
+    payloadList(a, { ...opts, skip: [own, "id"] })];
 }
 
 // Who wrote a task, when it wasn't the owner: a trigger fills its text in from a stranger's mail, a reminder
@@ -943,7 +1116,7 @@ function alwaysRow(approval, after) {
     if (!ok) return;
     act(b, async () => {
       await sensitive("POST", `/owner/mcp/${plugin}/tools/${encodeURIComponent(m.tool)}`, { allowed: true });
-      return decideOrExplain(approval, true);
+      return decideOrExplain(approval, true, "", { m });
     }, (out) => {
       if (out.stale) return explainStale(out, approval);
       clearPushes(approval.id);
@@ -977,10 +1150,13 @@ function approvalCard(approval, opts = {}) {
     h("p", { class: "final" }, icon(undoable(approval) ? "undo" : "send", "sm"), finalLine(approval))) : null;
   const editing = (on) => { if (decision) decision.hidden = on; if (opts.onEditing) opts.onEditing(on); };
   const entryBlock = (e) => {
-    // a send whose fields name nobody (a channel post, a chat by its id) still says where it goes: its
-    // summary, where the plugin names the channel or chat, and every field besides the text
+    // a send whose fields name nobody (a channel post) still says where it goes: its summary, where the
+    // plugin names the channel, and its other fields before the text
     const where = !undoable(approval) && !namesRecipient(e);
-    const goesOut = (x) => whatGoesOut(x, { hideTo: !!to, rest: where });
+    // the heading shows the recipient in full, so its field isn't listed again; a chat's name in the
+    // heading stands for an id, and that id is listed
+    const shown = to && !namedChat(e) ? recipientKey(e) : null;
+    const goesOut = (x) => whatGoesOut(x, { hide: shown, first: where });
     const body = h("div", {}, goesOut(e));
     const canEdit = pending && (e.editable || []).length;
     const edit = canEdit ? h("button", { class: "quiet", type: "button" }, icon("edit", "sm"), "Edit message") : null;
@@ -990,7 +1166,9 @@ function approvalCard(approval, opts = {}) {
       editing(true);  // never approve the old text while the new one is half typed
       fill(body, [e.outgoing ? whatGoesOut({ ...e, args: {} }) : null, editForm(approval, e,
         () => { bar.hidden = false; editing(false); fill(body, goesOut(e)); },
-        opts.onSaved || (() => { toast("Saved. Read it once more, then send."); route(); }))]);
+        // saving makes a new approval, the newest in the queue: its own screen shows it, where the Inbox
+        // would put the oldest waiting send under "Saved"
+        opts.onSaved || ((out) => { toast("Saved. Read it once more, then send."); location.hash = `#/approvals/${out.approval_id}`; }))]);
       body.querySelector("textarea, input").focus();
     };
     // an undoable change says what it changes; a send shows what goes out, its recipient is the heading
@@ -1056,12 +1234,25 @@ function editForm(approval, entry, onCancel, onSaved) {
     const changes = {};
     for (const [key, el] of Object.entries(fields)) if (el.value !== String(entry.args[key] ?? "")) changes[key] = el.value;
     if (!Object.keys(changes).length) throw new Error("Nothing changed yet.");
-    return api("POST", `/owner/approvals/${approval.id}/edit`, { entry_id: entry.id, changes, payload_hash: approval.payload_hash })
+    return settled(() => api("POST", `/owner/approvals/${approval.id}/edit`, { entry_id: entry.id, changes, payload_hash: approval.payload_hash }),
+      () => lookAtEdit(approval, entry),
+      (out) => (out.stale ? toast(out.stale, "info") : toast("Your edit did reach Doorman: it is saved.", "", { href: `#/approvals/${out.approval_id}`, label: "Open it" })))
       .catch((err) => { const stale = staleText(err); if (!stale) throw err; return { stale: `${stale} Your edit wasn't saved.` }; });
   }, (out) => (out.stale ? explainStale(out, approval) : onSaved(out)));
   return h("div", { class: "edit-form" }, rows,
     h("p", { class: "meta mt-2" }, "Recipients can't be changed here. To send it to someone else, deny it and tell the agent."),
     h("div", { class: "actions mt-3 to-end" }, cancel, save));
+}
+
+// After a Save whose answer got lost: saved (the new version waits in the Inbox, and is what Save would
+// have answered), not saved (the form stays, to save again), or the send ended another way meanwhile.
+async function lookAtEdit(approval, entry) {
+  const now = await api("GET", `/owner/approvals/${approval.id}`);
+  if (now.status === "pending") throw new Error("This isn't saved: Doorman still has the text as it was. Save it again.");
+  if (now.status !== "edited") return { stale: `${DECIDED_ELSEWHERE[APPROVAL_ENDED[now.status]] || "Already decided elsewhere."} Your edit wasn't saved.` };
+  const inbox = await api("GET", "/owner/inbox");
+  const next = inbox.approvals.find((a) => a.entries.some((x) => x.edited_from === entry.id));
+  return next ? { approval_id: next.id } : { stale: "Your edit was saved, but its new version isn't waiting any more." };
 }
 
 screens.approvals = async (id) => {
@@ -1083,22 +1274,20 @@ const reviewHref = (approvals) => `#/review/${approvals.map((a) => a.id).join(",
 
 // Approve all goes through each approval as a tap on its own screen would: its own payload hash (or passkey
 // signature), its own checks on the server. One that changed or was decided elsewhere is skipped and named;
-// the others still go.
-async function approveAll(pending) {
-  const outs = [], stale = [];
-  for (const a of pending) {
-    const out = await decideOrExplain(a, true);
-    if (out.stale) stale.push(out.stale); else outs.push(out);
-  }
-  return { outs, results: outs.flatMap((o) => o.results || []), stale };
+// the others still go. One that fails outright stops the run (decideEach), and what went out before is said.
+async function approveAll(pending, ctx) {
+  const run = await decideEach(pending, true, "", ctx);
+  return { ...run, results: run.outs.flatMap((o) => o.results || []) };
 }
 
 // Several sends at once (one task's burst, from its grouped push, the inbox or the task screen): each in
 // full, warnings on its own card, then one decision at the end, below the last of them.
 screens.review = async (ids) => {
   const wanted = [...new Set(String(ids || "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50);
+  // only "no such approval" means one isn't there: any other failure (no connection, a server error) fails
+  // the screen with Try again, so it never reads as "already decided"
   const found = (await Promise.all(wanted.map((id) => api("GET", `/owner/approvals/${id}`).catch((err) => {
-    if (err.code === "signed_out") throw err;
+    if (err.code !== "not_found") throw err;
     return null;
   })))).filter(Boolean);
   const pending = found.filter((a) => a.status === "pending");
@@ -1136,18 +1325,22 @@ screens.review = async (ids) => {
     if (approvalPasskey) approve.setAttribute("aria-label", `${label}, with your passkey for each`);
     const deny = h("button", { type: "button" }, pending.length > 1 ? `Deny all ${pending.length}` : "Deny");
     deny.onclick = () => denyWithNote(deny, pending, { change }, () => { location.hash = "#/inbox"; });
-    approve.onclick = () => act(approve, () => approveAll(pending), (out) => {
-      for (const a of pending) clearPushes(a.id);
-      if (!out.stale.length) {
+    approve.onclick = () => act(approve, () => approveAll(pending, { change }), (out) => {
+      for (const a of pending.slice(0, out.outs.length + out.stale.length)) clearPushes(a.id);
+      if (!out.stale.length && !out.failed) {
         if (reportSends(out.outs, { change }) !== "done") location.hash = "#/inbox"; else route();
         return;
       }
-      // some were decided elsewhere or changed: say what went and why the rest didn't, in one toast
+      // some were decided elsewhere or changed, or the run stopped partway: say what went and why the rest
+      // didn't, in one toast, and show the screen as Doorman has it now
       const done = out.results.filter((r) => r.status === "done").length;
       const going = underWay(out.results).length;
-      const skipped = `${out.stale.length === 1 ? "One" : out.stale.length} wasn't decided here: ${out.stale[0]}`;
-      toast(`${out.results.length ? `${done} of ${out.results.length} ${change ? "done" : "sent"}${going ? `, ${going} still going` : ""}. ` : ""}${skipped}`,
-        done + going === out.results.length ? "info" : "error", { href: "#/journal", label: "See it in the journal" });
+      const of = out.failed && done === out.results.length ? "" : ` of ${out.results.length}`;  // "2 sent", then why it stopped
+      const went = out.results.length ? `${done}${of} ${change ? "done" : "sent"}${going ? `, ${going} still going` : ""}.`
+        : out.failed ? `None ${change ? "done" : "sent"}.` : "";
+      const skipped = out.stale.length ? ` ${out.stale.length === 1 ? "One" : out.stale.length} wasn't decided here: ${out.stale[0]}` : "";
+      toast(`${went}${skipped}${stoppedText(out)}`.trim(),
+        !out.failed && done + going === out.results.length ? "info" : "error", { href: "#/journal", label: "See it in the journal" });
       route();
     });
     end.append(
@@ -1181,8 +1374,31 @@ async function rejectChangeset(button, cs) {
       h("label", { class: "field" }, h("span", { class: "label" }, "Note for the agent (optional)"), comment)],
     actions: [{ label: "Deny changeset", value: true, kind: "primary" }] });
   if (!ok) return;
-  act(button, () => api("POST", `/owner/changesets/${cs.id}/reject`, { comment: comment.value.trim() }),
-    () => { clearQuestionPushes((id) => id === cs.id, "changesets"); toast("Denied. Nothing in it ran."); location.hash = "#/inbox"; route(); });
+  act(button, () => decideChangeset(cs, false, { comment: comment.value.trim() }),
+    (out) => { if (sayChangeset(out, cs, false)) location.hash = "#/inbox"; route(); });
+}
+
+// Apply or Deny on a changeset. An answer that got lost is looked up (settled): `out` is then what Doorman
+// has, with each item's result for an Apply, and `out.waiting` says no decision arrived.
+function decideChangeset(cs, apply, body) {
+  const look = async () => {
+    const now = await api("GET", `/owner/changesets/${cs.id}`);
+    return { status: now.status, ...(now.result || {}), waiting: now.status === "proposed" };
+  };
+  return settled(() => api("POST", `/owner/changesets/${cs.id}/${apply ? "apply" : "reject"}`, body)
+    .then((out) => (apply ? out : { ...out, status: "rejected" })), look, (out) => sayChangeset(out, cs, apply));
+}
+
+// Says what a decision on a changeset did. False when it is still waiting (the decision never arrived).
+function sayChangeset(out, cs, apply) {
+  const link = { href: "#/journal", label: "See it in the journal" };
+  if (out.waiting) { toast("This changeset is still waiting for you: Doorman has no decision on it.", "error"); return false; }
+  clearQuestionPushes((id) => id === cs.id, "changesets");
+  if (out.status === "applying") toast("Doorman is still applying it. The journal shows what ran.", "info", link);
+  else if (out.status === "rejected") toast(apply ? "This changeset was denied already. Nothing in it ran." : "Denied. Nothing in it ran.", apply ? "info" : "");
+  else if (!apply) toast("This changeset was applied already, so it wasn't denied.", "info", link);
+  else appliedToast(out, cs.preview.length);
+  return true;
 }
 
 // What Apply did, in counts: the status alone ("partially applied") doesn't say what was left out.
@@ -1203,8 +1419,8 @@ function appliedToast(out, all) {
 function changesetCard(cs) {
   let card = null;
   const apply = h("button", { class: "primary", type: "button", "data-needs-net": "1", disabled: offline }, h("span", { class: "label" }, "Apply all"));
-  apply.onclick = () => act(apply, () => api("POST", `/owner/changesets/${cs.id}/apply`, {}),
-    (out) => { clearQuestionPushes((id) => id === cs.id, "changesets"); appliedToast(out, cs.preview.length); out.status === "proposed" ? route() : dismiss(card, "approved"); });
+  apply.onclick = () => act(apply, () => decideChangeset(cs, true, {}),
+    (out) => { if (sayChangeset(out, cs, true)) dismiss(card, "approved"); else route(); });
   const reject = h("button", { type: "button", "aria-label": `Deny: ${cs.title}` }, "Deny");
   reject.onclick = () => rejectChangeset(reject, cs);
   const sends = cs.preview.filter((p) => p.decision !== "run" && p.tier !== "reversible").length;
@@ -1224,32 +1440,37 @@ function changesetCard(cs) {
 screens.changesets = async (id) => {
   const cs = await api("GET", `/owner/changesets/${id}`);
   const open = cs.status === "proposed";
-  const picks = cs.preview.map(() => true);
+  // The ticks themselves say what Apply takes: the screen is fetched again when the app comes back (and
+  // when the Inbox changes), and what the owner unticked stays unticked (data-keep), the button with it.
+  const boxes = [];
+  const picked = () => boxes.map((box, i) => (box.checked ? i : null)).filter((i) => i !== null);
   const apply = h("button", { class: "primary", type: "button" });
   const label = () => {
-    const n = picks.filter(Boolean).length;
+    const n = picked().length;
     apply.textContent = n === cs.preview.length ? "Apply all" : `Apply ${plural(n, "change", "changes")}`;
-    apply.disabled = n === 0;
+    apply.disabled = n === 0 || offline;
   };
-  label();
   apply.setAttribute("data-needs-net", "1");
-  apply.onclick = () => act(apply, () => api("POST", `/owner/changesets/${cs.id}/apply`,
-    { selected: picks.map((v, i) => (v ? i : null)).filter((v) => v !== null) }),
-    (out) => { clearQuestionPushes((id) => id === cs.id, "changesets"); appliedToast(out, cs.preview.length); location.hash = "#/inbox"; });
+  apply.onclick = () => act(apply, () => decideChangeset(cs, true, { selected: picked() }),
+    (out) => { if (sayChangeset(out, cs, true)) location.hash = "#/inbox"; else route(); });
   const reject = h("button", { type: "button" }, "Deny");
   reject.onclick = () => rejectChangeset(reject, cs);
   const sends = cs.preview.filter((p) => p.decision !== "run" && p.tier !== "reversible").length;
+  const items = cs.preview.map((p, i) => {
+    const box = open ? h("input", { type: "checkbox", checked: true, "aria-label": `Include: ${p.summary}`,
+      "data-keep": `pick:${cs.id}:${i}`, onchange: label }) : null;
+    if (box) boxes.push(box);
+    return h("div", { class: "cs-item" }, box ? h("label", { class: "pick" }, box) : null,
+      h("div", { class: "grow" }, csHead(p),
+        (p.warnings || []).length ? h("div", { class: "warns" }, p.warnings.map((w) => warnRow(w))) : null,
+        p.decision === "run" ? diffBlock(quiet(p.diff)) : payloadList(p.args || {}, { skip: ["id"] })));
+  });
+  label();
+  setTimeout(label);  // on a re-render the ticks come back first (restoreState): the button follows them
   return [topbar("Changeset", "#/inbox"),
     head(cs.title, open ? `${plural(cs.preview.length, "change", "changes")} proposed by the agent. Untick what you don't want.` : null,
       open ? null : statusLabel(cs.status)),
-    h("div", { class: "surface cs-detail" }, cs.preview.map((p, i) => {
-      const box = open ? h("input", { type: "checkbox", checked: true, "aria-label": `Include: ${p.summary}`,
-        onchange: (ev) => { picks[i] = ev.target.checked; label(); } }) : null;
-      return h("div", { class: "cs-item" }, box ? h("label", { class: "pick" }, box) : null,
-        h("div", { class: "grow" }, csHead(p),
-          (p.warnings || []).length ? h("div", { class: "warns" }, p.warnings.map((w) => warnRow(w))) : null,
-          p.decision === "run" ? diffBlock(quiet(p.diff)) : payloadList(p.args || {}, { skip: ["id"] })));
-    })),
+    h("div", { class: "surface cs-detail" }, items),
     open ? h("div", { class: "decision-bar" },
       sends ? h("p", { class: "note" }, icon("send", "sm"), `${plural(sends, "item", "items")} can't be undone once out. The rest can be reverted.`)
         : h("p", { class: "note" }, "Everything here can be reverted from the journal."),
@@ -1511,6 +1732,7 @@ function firstSteps(steps) {
 // first, above the oldest send.
 screens.inbox = async (...args) => {
   const data = await api("GET", "/owner/inbox");
+  seenWaiting = waitingKey(data);  // the Inbox watch has nothing new to show until this changes
   const attention = data.attention || [];
   const questions = data.questions || [];
   const network = data.network || [];
@@ -1623,9 +1845,23 @@ function receipt(e) {
   const what = m ? m[1].charAt(0).toUpperCase() + m[1].slice(1) : e.summary || e.tool;
   const own = TEXT_KEYS.find((k) => typeof a[k] === "string" && a[k].trim());
   const state = e.status === "done" ? "Sent" : (STATUS[shownStatus(e)] || [e.status])[0];
-  const rows = [["To", to], ["What", what], own ? ["Message", a[own]] : null, a.subject ? ["Subject", a.subject] : null,
+  const files = present(a.attachments) ? [a.attachments].flat().map((f) => fileText(f, filesOf(e))).join(", ") : "";
+  const rows = [["To", to], namedChat(e) ? ["Chat", a.chat] : null, present(a.cc) ? ["Cc", valueText(a.cc)] : null,
+    present(a.bcc) ? ["Bcc", valueText(a.bcc)] : null, ["What", what], own ? ["Message", a[own]] : null,
+    a.subject ? ["Subject", a.subject] : null, ["Attachments", files],
     ["When", when(e.ts)], ["State", state], ["Entry", h("span", { class: "hash" }, (e.hash || "").slice(0, 7))]].filter((r) => r && r[1]);
   return h("dl", { class: "payload" }, rows.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))));
+}
+
+// Revert one entry. An answer that got lost is looked up in the journal (settled): reverted, or not.
+function revertEntry(e, body) {
+  const look = async () => {
+    const now = await api("GET", `/owner/journal/${e.id}`);
+    return { reverted: now.status === "reverted" ? [e.id] : [], conflicts: [], failed: [],
+      skipped: now.status === "reverted" ? [] : [{ entry_id: e.id, reason: "This isn't reverted: Doorman has it as it was. Try again if you still want to." }] };
+  };
+  return settled(() => sensitive("POST", `/owner/journal/${e.id}/revert`, body), look,
+    (out) => toast(out.reverted.length ? "Your revert did go through." : out.skipped[0].reason, out.reverted.length ? "" : "error"));
 }
 
 function commitRow(e) {
@@ -1635,12 +1871,12 @@ function commitRow(e) {
   const what = (e.summary || e.tool).replace(/\((\S+ \S+ \S+ \S+ \S+)\)/, (all, cron) => `(${cronText(cron)})`);
   const revert = e.revertable ? h("button", { class: "quiet revert", type: "button", "aria-label": `Revert: ${what}` }, icon("undo", "sm"), "Revert") : null;
   if (revert) revert.onclick = () => act(revert, async () => {
-    let out = await sensitive("POST", `/owner/journal/${e.id}/revert`, {});
+    let out = await revertEntry(e, {});
     if (out.conflicts.length) {
       const force = await sheet({ title: "Changed since the agent's action", body: conflictView(out.conflicts[0]),
         actions: [{ label: "Overwrite and revert", value: true, kind: "danger solid" }] });
       if (!force) return out;
-      out = await sensitive("POST", `/owner/journal/${e.id}/revert`, { force: true });
+      out = await revertEntry(e, { force: true });
     }
     return out;
   }, (out) => {
@@ -2539,7 +2775,7 @@ const mcpChangeWords = (c) => c.what.map((w) => MCP_CHANGE[w] || w).join(", ");
 const MODE_SHORT = { "Ask me": "Ask" };  // beside a tool's name there is room for one word
 
 // One tool on one line: its name, what it does, and its control. Tapping the name opens the sheet.
-function mcpToolRow(p, t, set) {
+function mcpToolRow(p, t) {
   const short = t.name;
   const off = p.disabled_tools.includes(short) || (t.kind === "write" && p.read_only);
   const current = off ? "off" : t.kind === "read" ? "auto" : t.allowed ? "auto" : "ask";
@@ -2559,10 +2795,17 @@ function mcpToolRow(p, t, set) {
         "Allow");
       if (!ok) return false;
     }
-    if (was === "off") await set(p.name, { tool: short, tool_enabled: true });
-    if (mode === "off") await set(p.name, { tool: short, tool_enabled: false });
-    else if (t.kind === "write" && (mode === "auto") !== !!t.allowed)
-      await (mode === "auto" ? sensitive : api)("POST", `/owner/mcp/${p.name}/tools/${encodeURIComponent(short)}`, { allowed: mode === "auto" });
+    // One call sets the position whole, so Off → Ask never has the tool on with Auto still set. Doorman asks
+    // for the passkey only where the tool ends up running unasked ("reauth", which sensitive answers).
+    try {
+      await sensitive("POST", `/owner/mcp/${p.name}/tools/${encodeURIComponent(short)}`, { mode });
+    } catch (err) {
+      // whatever went wrong, the row shows what Doorman has, not what it had before the tap: with no
+      // answer that may be either, and the card is built again once Doorman answers (reconnected)
+      if (err.code !== "signed_out") toast(err.message, "error");
+      if (err.code !== "offline") await rebuildCard(p.name);
+      return false;
+    }
     rebuildCard(p.name);
   }, t.title);
   control.classList.add("compact");
@@ -2589,7 +2832,7 @@ function mcpNews(p) {
     h("div", { class: "news-foot" }, seen)));
 }
 
-function mcpTools(p, set) {
+function mcpTools(p) {
   const mcp = p.mcp;
   const order = (a, b) => (b.new - a.new) || (!!b.changed - !!a.changed) || a.title.localeCompare(b.title);  // news first
   const reads = mcp.tools.filter((t) => t.kind === "read").sort(order);
@@ -2599,7 +2842,7 @@ function mcpTools(p, set) {
     return [String(list.length), fresh ? `${fresh} new` : null, changed ? `${changed} changed` : null].filter(Boolean).join(", ");
   };
   const group = (label, list, keep) => {
-    const box = disclose(label, list.length ? list.map((t) => mcpToolRow(p, t, set)) : h("p", { class: "meta" }, "None."), { meta: count(list), keep });
+    const box = disclose(label, list.length ? list.map((t) => mcpToolRow(p, t)) : h("p", { class: "meta" }, "None."), { meta: count(list), keep });
     if (list.some((t) => t.new || t.changed)) box.open = true;  // what's new is on the screen without a tap
     return box;
   };
@@ -2801,7 +3044,7 @@ function pluginCard(p, all) {
     p.enabled ? jobLines(p) : null,
     p.enabled ? h("div", { class: "rows" },
       settingsBox(p),
-      mcp ? mcpTools(p, set) : disclose("Tools", [p.tools.length ? readOnlySwitch(p) : null,
+      mcp ? mcpTools(p) : disclose("Tools", [p.tools.length ? readOnlySwitch(p) : null,
         h("p", { class: "meta legend" }, MODE_LEGEND), tools.map((t) => toolRow(p, t))],
         { meta: `${p.read_only ? "Read-only · " : ""}${p.tools.length} tools, ${p.reads.length} reads`, keep: `tools:${p.name}` }))
       : h("div", { class: "rows" }, settingsBox(p)));
@@ -3310,7 +3553,7 @@ function contactPicker() {
       if (mine !== run) return;
       wasOffline = err.code === "offline";
       parts = [wasOffline
-        ? state("alert", "No connection to Doorman", "Nothing was changed. The list comes back once you're online.", retry(), true)
+        ? state("alert", "No connection to Doorman", "The list couldn't be loaded. It comes back once you're online.", retry(), true)
         : state("alert", "Couldn't load your contacts", err.message, retry(), true)];
     } finally { clearTimeout(slow); }
     if (mine !== run) return;
@@ -3659,6 +3902,15 @@ tabs.append(h("div", { class: "brand" }, h("img", { src: "icon.svg", alt: "" }),
     h("span", { class: "pill" }, icon(name)), h("span", {}, text),
     name === "inbox" ? h("span", { class: "badge", hidden: true }) : null)));
 
+// A tap on the tab you are on fetches its screen again and goes to its top; a plain link to the address
+// already showing would do nothing. An unsaved edit of a send stays as it is.
+tabs.addEventListener("click", (ev) => {
+  const tab = ev.target.closest("a[data-tab]");
+  if (!tab || tab.getAttribute("href") !== (location.hash || "#/inbox") || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+  ev.preventDefault();
+  if (!view.querySelector(".edit-form")) route().then(() => window.scrollTo(0, 0));
+});
+
 let badgeCount = 0;
 function setBadge(n) {
   const badge = tabs.querySelector(".badge");
@@ -3675,6 +3927,39 @@ function refreshBadge() {
   api("GET", "/owner/inbox").then((d) => setBadge(inboxCount(d))).catch(() => {});
 }
 
+// ------------------------------------------------ the Inbox watch
+
+// While the app is on screen, Doorman is asked every few seconds what waits (it has no way to tell the app;
+// its long-poll is for one approval's sends). The badge follows at once. The screen is fetched again when
+// what waits has changed and the screen shows it (the Inbox, an approval, a review, a changeset), and only
+// when nothing the owner is doing would be lost (idle): otherwise the next round tries again.
+const WATCH_MS = 8000;
+const WATCHED_SCREENS = ["inbox", "approvals", "review", "changesets"];
+let watchTimer = null;
+let seenWaiting = null;  // what waited when the screen was last fetched for it
+const waitingKey = (d) => JSON.stringify([d.approvals.map((a) => [a.id, a.payload_hash]).sort(), d.changesets.map((c) => c.id).sort(),
+  (d.questions || []).map((q) => q.id), (d.network || []).map((r) => r.id), (d.attention || []).map((a) => [a.id, a.count]), !!d.first_steps]);
+const screenName = () => (location.hash || "#/inbox").split("/")[1] || "inbox";
+
+async function watch() {
+  clearTimeout(watchTimer);
+  try {
+    // hidden, logged out or no connection (the banner's own retry finds Doorman again): nothing to ask
+    if (document.visibilityState !== "visible" || offline || PUBLIC_SCREENS.includes(screenName())) return;
+    // a change whose answer never came, and the screen couldn't be fetched again then (reconnected)
+    if (unsure && idle() && !loading) { unsure = false; return void route(); }
+    const data = await api("GET", "/owner/inbox", undefined, { quiet: true });
+    const key = waitingKey(data);
+    if (key === seenWaiting) return;
+    if (!leaving) setBadge(inboxCount(data));
+    // nothing to compare with yet (the app opened on another screen), or a screen that doesn't show it
+    if (seenWaiting === null || !WATCHED_SCREENS.includes(screenName())) seenWaiting = key;
+    else if (idle() && !loading) { seenWaiting = key; route(); }
+  } catch (err) {
+    if (err.code === "signed_out" && idle()) toLogin();  // the session ended: say so, unless it would cost typed text
+  } finally { watchTimer = setTimeout(watch, WATCH_MS); }
+}
+
 function skeleton() {
   return h("div", { class: "skeleton", "aria-hidden": "true" }, h("div", { class: "bar title" }),
     h("div", { class: "block" }), h("div", { class: "block" }), h("div", { class: "bar w-60" }));
@@ -3686,7 +3971,7 @@ function problem(err) {
   const away = err.code === "offline";
   return h("div", { class: "problem", role: "alert" }, h("div", { class: "mark" }, icon("alert", "lg")),
     h("h2", {}, away ? "No connection to Doorman" : "Couldn't load this"),
-    h("p", {}, away ? "Nothing was sent or changed. This loads again once you're back online." : err.message), retry);
+    h("p", {}, away ? "This screen couldn't be loaded. It loads by itself once Doorman answers again." : err.message), retry);
 }
 
 const PUBLIC_SCREENS = ["login"];  // reachable without an owner session
@@ -4215,6 +4500,7 @@ let current = null;
 let doormanPaused = false;
 let shownKey = null;  // the screen on display, for the direction of the next transition
 let routing = 0;
+let loading = 0;  // screens being fetched right now
 
 // A re-render of the same screen (after a save or a toggle) keeps what the owner typed but didn't save
 // yet and which sections they had open. Elements opt in with data-keep, a key stable across renders.
@@ -4263,6 +4549,7 @@ async function route(opts = {}) {
     if (a.dataset.tab === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   const slow = navigated ? setTimeout(() => { if (run === routing) view.replaceChildren(skeleton()); }, 150) : null;
+  loading++;
   try {
     const settings = open ? null : await api("GET", "/owner/settings").catch(() => null);
     if (settings || open) doormanPaused = !!(settings && settings.paused);  // offline: what was known stays
@@ -4298,22 +4585,30 @@ async function route(opts = {}) {
   } catch (err) {
     clearTimeout(slow);
     if (run === routing && location.hash !== "#/login") view.replaceChildren(problem(err));
-  }
+  } finally { loading--; }
 }
 
 window.addEventListener("hashchange", () => route({ fromHash: true }));
-// Fetch the screen again when nothing the owner is doing would be lost: no sheet open, nothing being typed.
+// Nothing the owner is doing would be lost by fetching the screen again: no sheet open, nothing being typed
+// (a ticked box isn't typing: it keeps its state), no decision on its way to Doorman, no card on its way out.
+function idle() {
+  const at = document.activeElement;
+  const typing = view.querySelector(".edit-form") || (at && view.contains(at)
+    && (at.tagName === "TEXTAREA" || at.tagName === "SELECT" || (at.tagName === "INPUT" && at.type !== "checkbox")));
+  return !typing && !document.querySelector("dialog[open]") && !view.querySelector("[aria-busy]") && !leaving;
+}
 function refreshIfIdle() {
-  const name = (location.hash || "#/inbox").split("/")[1] || "inbox";
-  const typing = view.querySelector(".edit-form") || (document.activeElement && view.contains(document.activeElement)
-    && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
-  if (LIVE_SCREENS.includes(name) && !document.querySelector("dialog[open]") && !typing) route();
+  if (LIVE_SCREENS.includes(screenName()) && idle()) route();
 }
 // Coming back to the app (e.g. from a notification) shows fresh approvals.
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshIfIdle(); });
-// Offline: the banner says so at once; back online, the screen is fetched again.
+// Offline: the banner says so at once. Back online by the browser's word: Doorman is asked, and its answer
+// takes the banner away and fetches the screen again (reconnected).
 window.addEventListener("offline", () => setOffline(true));
-window.addEventListener("online", () => { setOffline(false); if (view.querySelector(".problem")) route(); else refreshIfIdle(); });
+window.addEventListener("online", reconnect);
+const retryNow = document.getElementById("retry");
+retryNow.onclick = () => act(retryNow, async () => { if (!(await reconnect())) throw new Error("Still no connection to Doorman."); });
 setOffline(false);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 route();
+watchTimer = setTimeout(watch, WATCH_MS);

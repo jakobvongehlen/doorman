@@ -72,43 +72,68 @@ async function report(tag, title, body, url, vanish) {
   for (const n of await self.registration.getNotifications({ tag })) if (!n.data || !(n.data.approval || n.data.ask)) n.close();
 }
 
-// The same call the app makes, with the same session cookie (same origin, so it goes along) and the
-// same CSRF header.
-async function post(path, body) {
-  let response;
+// A call to Doorman with the same session cookie as the app (same origin, so it goes along) and the same
+// CSRF header. Null when no whole answer came within 20 s: offline, Doorman out of reach, or too slow.
+const TIMEOUT_MS = 20000;
+async function ask(path, options = {}) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
   try {
-    response = await fetch(path, {
-      method: "POST", credentials: "same-origin",
-      headers: { "X-Requested-With": "doorman", "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    const response = await fetch(path, { credentials: "same-origin", ...options, signal: abort.signal,
+      headers: { "X-Requested-With": "doorman", ...(options.headers || {}) } });
+    const text = await response.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch (err) { /* not JSON: the status says enough */ }
+    return { response, data };
   } catch (err) {
-    return { outcome: "offline" };
-  }
-  const data = await response.json().catch(() => ({}));
-  if (response.ok) return { outcome: "ok", data };
-  if (response.status === 401) return { outcome: "login" };
-  return { outcome: "refused", code: data.code, reason: data.reason || `HTTP ${response.status}` };
+    return null;
+  } finally { clearTimeout(timer); }
+}
+
+// The same call the app makes. "offline": the device has no network at all, so nothing was tried and
+// nothing happened. "lost": no answer came, and the request may still have reached Doorman (approving
+// holds the call open while the send runs), so nobody here may say "nothing was decided".
+async function post(path, body) {
+  if (self.navigator.onLine === false) return { outcome: "offline" };
+  const got = await ask(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!got) return { outcome: "lost" };
+  if (got.response.ok) return { outcome: "ok", data: got.data };
+  if (got.response.status === 401) return { outcome: "login" };
+  return { outcome: "refused", code: got.data.code, reason: got.data.reason || `HTTP ${got.response.status}` };
 }
 
 // Accept sends the payload hash the push carried: if the payload changed since, Doorman refuses it,
-// exactly as for a tap in the app.
-function decide(approval, approve) {
-  return post(`/owner/approvals/${encodeURIComponent(approval.id)}/decide`,
+// exactly as for a tap in the app. When no answer comes, Doorman is asked where the approval stands (lookUp).
+async function decide(approval, approve) {
+  const answer = await post(`/owner/approvals/${encodeURIComponent(approval.id)}/decide`,
     approve ? { approve: true, payload_hash: approval.hash, via: "notification" } : { approve: false, via: "notification" });
+  return answer.outcome === "lost" ? lookUp(approval.id, approve) : answer;
+}
+
+// After a decision without an answer: what Doorman has. Decided as the button said ("ok", for an approve
+// with what its sends did; "approved" when that can't be read), "waiting" when the decision never arrived,
+// refused when it ended another way, and still "lost" when Doorman can't be asked now either.
+async function lookUp(id, approve) {
+  const got = await ask(`/owner/approvals/${encodeURIComponent(id)}`);
+  if (!got) return { outcome: "lost" };
+  if (got.response.status === 401) return { outcome: "login" };
+  if (!got.response.ok) return { outcome: "lost" };
+  const status = got.data.status;
+  if (status === "pending") return { outcome: "waiting" };
+  if (status !== (approve ? "approved" : "denied")) {
+    return { outcome: "refused", code: status === "expired" ? "expired" : "decided", reason: "It was decided or closed before this." };
+  }
+  if (!approve) return { outcome: "ok", data: {} };
+  const now = await results(id);
+  return now ? { outcome: "ok", data: { results: now.results }, looked: true } : { outcome: "approved" };
 }
 
 const NEEDS_APP = new Set(["open_app", "reauth", "unauthenticated", "csrf", "invalid"]);
 
 // Where an approved send stands now (no waiting), or null when Doorman can't be asked.
 async function results(id) {
-  try {
-    const response = await fetch(`/owner/approvals/${encodeURIComponent(id)}/results`, {
-      credentials: "same-origin", headers: { "X-Requested-With": "doorman" },
-    });
-    return response.ok ? await response.json() : null;
-  } catch (err) {
-    return null;
-  }
+  const got = await ask(`/owner/approvals/${encodeURIComponent(id)}/results`);
+  return got && got.response.ok ? got.data : null;
 }
 
 const UNDER_WAY = ["sending", "running"];
@@ -122,21 +147,34 @@ function outcome(tag, list, url) {
   return report(tag, "Approved, but not sent", "Open Doorman to see what happened.", url, false);
 }
 
+// No answer, and Doorman couldn't be asked either: the one thing to say is that nobody here knows.
+const NO_ANSWER = ["No answer from Doorman", "It isn't clear whether this was decided. Tap to open Doorman and look."];
+
 // Deny all or Accept all on a grouped push: each approval it named, one by one (Accept with that
-// approval's own hash). One decided elsewhere in the meantime doesn't stop the others; being offline does,
-// and anything else (logged out, a payload that changed) opens the review screen with what is left.
+// approval's own hash). One decided elsewhere in the meantime doesn't stop the others; no connection does,
+// and the line then says what was decided before it, and whether the one it stopped at is known. Anything
+// else (logged out, a payload that changed) opens the review screen with what is left.
 async function decideAll(tag, approval, url, approve) {
   const did = approve ? "Approved" : "Denied";
   const results = [];
-  let decided = 0, gone = 0;
+  let decided = 0, gone = 0, unseen = 0;
   for (const [i, id] of approval.ids.entries()) {
     const answer = await decide({ id, hash: (approval.hashes || [])[i] }, approve);
     if (answer.outcome === "ok") {
       decided += 1;
       results.push(...(answer.data.results || []));
+      // looked up after a lost answer and still going out: whether a push follows for it isn't known here
+      if (answer.looked && results.some((r) => UNDER_WAY.includes(r.status))) unseen += 1;
+    } else if (answer.outcome === "approved") {  // approved, but what its sends did couldn't be read
+      decided += 1;
+      unseen += 1;
     } else if (answer.outcome === "refused" && ["decided", "expired", "approval"].includes(answer.code)) gone += 1;
-    else if (answer.outcome === "offline") {
-      return report(tag, "Couldn't reach Doorman", `${decided ? `${did} ${decided}, the rest not decided.` : "Nothing was decided."} Tap to open it.`, url, false);
+    else if (["offline", "waiting", "lost"].includes(answer.outcome)) {
+      const before = decided ? `${did} ${decided}. ` : "";
+      const rest = answer.outcome === "lost" ? "It isn't clear whether the next one was decided; the rest weren't."
+        : decided ? "The rest weren't decided." : "Nothing was decided.";
+      return report(tag, answer.outcome === "lost" ? NO_ANSWER[0] : answer.outcome === "offline" ? "You're offline" : "Not all decided",
+        `${before}${rest} Tap to open it.`, url, false);
     } else {
       try { return await openApp(url); } catch (err) {
         return report(tag, "Open Doorman to decide", "Log in to approve or decline these.", url, false);
@@ -147,6 +185,7 @@ async function decideAll(tag, approval, url, approve) {
   const title = decided === 1 ? did : `${did} ${decided === approval.ids.length ? "all " : ""}${decided}`;
   const also = gone ? ` ${gone} had already been decided.` : "";
   if (!approve) return report(tag, title, `Nothing was sent.${also}`, url, !gone);
+  if (unseen) return report(tag, title, `Open Doorman to see whether everything went out.${also}`, url, false);
   if (results.some((r) => r.status !== "done" && !UNDER_WAY.includes(r.status))) {
     return report(tag, `${title}, but not all went out`, "Open Doorman to see what happened.", url, false);
   }
@@ -162,7 +201,11 @@ async function notDone(tag, answer, url) {
       return report(tag, "Open Doorman to decide", "Log in to approve or decline this.", url, false);
     }
   }
-  if (answer.outcome === "offline") return report(tag, "Couldn't reach Doorman", "Nothing was decided. Tap to open it.", url, false);
+  // offline for certain: the call wasn't tried. Still waiting: Doorman was asked and has no decision.
+  if (answer.outcome === "offline") return report(tag, "You're offline", "Nothing was decided. Tap to open it.", url, false);
+  if (answer.outcome === "waiting") return report(tag, "Not decided", "It's still waiting for you. Tap to open it.", url, false);
+  if (answer.outcome === "lost") return report(tag, ...NO_ANSWER, url, false);
+  if (answer.outcome === "approved") return report(tag, "Approved", "Open Doorman to see whether it went out.", url, false);
   if (answer.code === "decided") return report(tag, "Already decided", answer.reason, url, true);
   if (answer.code === "expired") return report(tag, "Expired", "Nothing was sent.", url, true);
   if (answer.code === "payload_changed") return report(tag, "Changed since this notification", "Nothing was sent. Tap to look at it again.", url, false);
@@ -180,6 +223,8 @@ async function act(notification, approve) {
   const list = answer.data.results || [];
   if (!approve) return report(tag, "Denied", "Nothing was sent.", url, true);
   if (!list.some((r) => UNDER_WAY.includes(r.status))) return outcome(tag, list, url);
+  // looked up after a lost answer: whether Doorman will send a push for it isn't known here
+  if (answer.looked) return report(tag, "Approved: sending", "Open Doorman to see when it's out.", url, false);
   // Doorman answered after about 3 s with the send still under way (a big upload): its outcome comes as a
   // push under this tag. Asked once more after this line is up, in case that push was quicker than it.
   await report(tag, "Approved: sending", "A notification follows when it's out.", url, false);

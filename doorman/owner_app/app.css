@@ -134,6 +134,10 @@ main.enter.pop { animation: enter-pop 300ms var(--ease-out-expo); }
 }
 .banner:not([hidden]) ~ .banner { padding-top: var(--s2); border-top: 1px solid rgb(255 255 255 / 0.25); }
 .banner a { color: inherit; margin-left: auto; font-weight: 600; min-height: var(--tap); display: inline-flex; align-items: center; }
+/* Retry on the offline banner: white on the red, like the Resume link, with a hairline so it reads as a button */
+.banner button { margin-left: auto; flex: none; padding: 0 var(--s3); background: transparent !important; color: inherit;
+  border: 1px solid rgb(255 255 255 / 0.6); font-size: inherit; }
+.banner button[aria-busy="true"]::after { border-color: #fff; border-right-color: transparent; }
 .banners + .app main { padding-top: var(--s4); }
 
 /* bottom tab bar on phones: white, one hairline, the current tab in ink with a green marker */
