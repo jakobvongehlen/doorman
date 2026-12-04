@@ -152,6 +152,30 @@ def _in_background(running: dict, key: str, fn, *args) -> asyncio.Task:
     return task
 
 
+def start_plugin_polls(engine: Engine, running: dict[str, asyncio.Task]) -> list[str]:
+    """Ask the plugins that are due for their new events (engine.polls_due), each as a background job of its
+    own, at most one per plugin: a mail server that stopped answering holds up neither the worker's tick
+    (approvals, leases, routines, /health) nor the other plugins' polls."""
+    started = []
+    for name in engine.polls_due():
+        if f"poll:{name}" in running:
+            continue  # its last poll still hangs: no second one on top
+        _in_background(running, f"poll:{name}", engine.poll_plugin, name)
+        started.append(name)
+    return started
+
+
+def start_plugin_checks(engine: Engine, running: dict[str, asyncio.Task]) -> list[str]:
+    """The hourly check of each plugin's login (engine.checks_due), beside the tick like the polls."""
+    started = []
+    for plugin in engine.checks_due():
+        if f"check:{plugin['name']}" in running:
+            continue
+        _in_background(running, f"check:{plugin['name']}", engine.check_plugin, plugin)
+        started.append(plugin["name"])
+    return started
+
+
 def start_backup(engine: Engine, last: dict[str, float], running: dict[str, asyncio.Task]) -> bool:
     """The nightly backup (backup.schedule), as a background job: it can take minutes. Whether it's due is
     looked at once a minute."""
@@ -185,7 +209,9 @@ async def _worker(engine: Engine, interval: float) -> None:
     last_upkeep: dict[str, float] = {}
     last_library: dict[str, float] = {}
     while True:
-        await asyncio.to_thread(engine.tick)
+        await asyncio.to_thread(engine.tick, False)  # nothing in it asks a plugin: those run beside it
+        start_plugin_polls(engine, upkeep_running)
+        start_plugin_checks(engine, upkeep_running)
         start_maintenance(engine, maintenance_every, last_maintenance, running)
         start_jobs(engine, last_job, jobs)
         start_library(engine, last_library, upkeep_running)

@@ -1034,15 +1034,15 @@ class Engine:
             if item["kind"] == "plugin_broken" and item["ref"] not in self.registry.broken:
                 self.resolve_attention("plugin_broken", item["ref"])
 
-    def check_plugins(self, force: bool = False) -> dict[str, str | None]:
-        """Every plugin_check_minutes: switched-on plugins whose credentials are missing or don't work
-        get listed (and pushed once); they clear by themselves once the check passes."""
+    def checks_due(self, force: bool = False) -> list[dict]:
+        """The switched-on plugins whose login is to be checked now, each every plugin_check_minutes. Each
+        one returned counts as checked from now on; a switched-off plugin's problem is cleared here."""
         every = 60 * float(self.config.get("plugin_check_minutes", 60))
-        results: dict[str, str | None] = {}
         if not force and clock.now().timestamp() - self._last_sweep < 60:
-            return results  # the worker ticks every few seconds; listing plugins reads the vault
+            return []  # the worker ticks every few seconds; listing plugins reads the vault
         self._last_sweep = clock.now().timestamp()
         self._list_broken_plugins()
+        due = []
         for plugin in self.registry.list():
             name = plugin["name"]
             if not plugin["enabled"]:
@@ -1051,25 +1051,36 @@ class Engine:
             if not force and clock.now().timestamp() - self._checked.get(name, 0) < every:
                 continue
             self._checked[name] = clock.now().timestamp()
-            missing = [c for c in plugin["missing_credentials"]
-                       if not (plugin.get("login") == "oauth" and c == "refresh_token")]
-            problem = f"missing credentials: {', '.join(missing)}" if missing else None
-            if problem is None:
-                try:
-                    instance = self.registry.instance(name)
-                    if plugin.get("login") == "oauth" and not instance.login_status().get("connected"):
-                        problem = "not connected: connect it under Plugins"
-                    else:
-                        problem = instance.check()
-                except Exception as exc:  # noqa: BLE001 - any failure is the problem to report
-                    problem = f"{type(exc).__name__}: {exc}"
-            results[name] = problem
-            if problem:
-                self.attention("plugin", name, f"{name} isn't working", problem,
-                               url=f"{self.public_url}/app/#/plugins")
-            else:
-                self.resolve_attention("plugin", name)
-        return results
+            due.append(plugin)
+        return due
+
+    def check_plugin(self, plugin: dict) -> str | None:
+        """One plugin's check (a registry.list() row): missing credentials, a login that isn't connected, or
+        what its own check says. A problem is listed (and pushed once) and clears by itself once the check
+        passes. Like poll_plugin, the server runs it beside the tick, one job per plugin."""
+        name = plugin["name"]
+        missing = [c for c in plugin["missing_credentials"]
+                   if not (plugin.get("login") == "oauth" and c == "refresh_token")]
+        problem = f"missing credentials: {', '.join(missing)}" if missing else None
+        if problem is None:
+            try:
+                instance = self.registry.instance(name)
+                if plugin.get("login") == "oauth" and not instance.login_status().get("connected"):
+                    problem = "not connected: connect it under Plugins"
+                else:
+                    problem = instance.check()
+            except Exception as exc:  # noqa: BLE001 - any failure is the problem to report
+                problem = f"{type(exc).__name__}: {exc}"
+        if problem:
+            self.attention("plugin", name, f"{name} isn't working", problem,
+                           url=f"{self.public_url}/app/#/plugins")
+        else:
+            self.resolve_attention("plugin", name)
+        return problem
+
+    def check_plugins(self, force: bool = False) -> dict[str, str | None]:
+        """Every plugin whose check is due, one after the other, in this thread (checks_due, check_plugin)."""
+        return {plugin["name"]: self.check_plugin(plugin) for plugin in self.checks_due(force)}
 
     def recover_interrupted(self) -> dict:
         """At server start: entries a crash cut off. Sends become 'unknown' (never retried); other writes
@@ -1840,38 +1851,51 @@ class Engine:
                 self.db.exec("UPDATE routines SET last_run=? WHERE id=?", (clock.iso(), routine["id"]))
         return created
 
-    def poll_triggers(self, force: bool = False) -> list[int]:
-        """Asks every switched-on plugin that declares events (or has a trigger) for new ones, every
-        trigger_poll_minutes per plugin (the worker ticks every few seconds; a mailbox doesn't need asking that
-        often). Each event goes into the feed agents follow (GET /v1/events) and to the triggers it matches, from
-        the same poll: one cursor per plugin. Returns the tasks the triggers created."""
-        created = []
+    def polls_due(self, force: bool = False) -> list[str]:
+        """The switched-on plugins to ask for events now: those that declare events (or have a trigger), each
+        every trigger_poll_minutes (the worker ticks every few seconds; a mailbox doesn't need asking that
+        often). Each one returned counts as asked from now on."""
         every = 60 * float(self.config.get("trigger_poll_minutes", 5))
-        triggers = self.db.all("SELECT * FROM triggers WHERE enabled=1")
+        triggers = self.db.all("SELECT plugin FROM triggers WHERE enabled=1")
         # a plugin whose events all come from its jobs isn't asked: they arrive with the job's run (job_events)
         polled = {t["plugin"] for t in triggers if self._polls_events(t["plugin"])}
+        due = []
         for instance in sorted(polled | set(self.registry.event_sources())):
             now = clock.now().timestamp()
             if not force and now - self._polled.get(instance, -1e18) < every:
                 continue
             self._polled[instance] = now
-            try:
-                if not self.registry.state(instance)["enabled"]:
-                    continue
-                plugin = self.registry.instance(instance)
-                events, cursor = plugin.poll_events(self.registry.cursor(instance))
-                events = [e for e in events or [] if isinstance(e, dict) and isinstance(e.get("type"), str)]
-                with self.db.tx():  # the cursor moves only together with the events it passed
-                    self.registry.set_cursor(instance, cursor)
-                    self._store_events(instance, events)
-                if events:
-                    self.feed.bell.ring()  # wake the agents waiting on GET /v1/events
-                self._poll_results[instance] = {"polled": clock.iso()}
-            except Exception as exc:  # noqa: BLE001 - one failing plugin must not stop the others
-                log.warning("polling %s for events: %s", instance, exc)
-                self._poll_results[instance] = {"polled": clock.iso(), "error": str(exc)[:200]}
-                continue
-            created += self._fire_triggers(instance, events, triggers)
+            due.append(instance)
+        return due
+
+    def poll_plugin(self, instance: str) -> list[int]:
+        """Ask one plugin for its new events. Each goes into the feed agents follow (GET /v1/events) and to
+        the triggers it matches, from the same poll: one cursor per plugin. Returns the tasks the triggers
+        created. The server runs this beside the worker's tick, one job per plugin (server.start_plugin_polls):
+        a mail server that doesn't answer holds up neither the tick nor the other plugins."""
+        try:
+            if not self.registry.state(instance)["enabled"]:
+                return []
+            plugin = self.registry.instance(instance)
+            events, cursor = plugin.poll_events(self.registry.cursor(instance))
+            events = [e for e in events or [] if isinstance(e, dict) and isinstance(e.get("type"), str)]
+            with self.db.tx():  # the cursor moves only together with the events it passed
+                self.registry.set_cursor(instance, cursor)
+                self._store_events(instance, events)
+            if events:
+                self.feed.bell.ring()  # wake the agents waiting on GET /v1/events
+            self._poll_results[instance] = {"polled": clock.iso()}
+        except Exception as exc:  # noqa: BLE001 - one failing plugin must not stop the others
+            log.warning("polling %s for events: %s", instance, exc)
+            self._poll_results[instance] = {"polled": clock.iso(), "error": str(exc)[:200]}
+            return []
+        return self._fire_triggers(instance, events, self.db.all("SELECT * FROM triggers WHERE enabled=1"))
+
+    def poll_triggers(self, force: bool = False) -> list[int]:
+        """Every plugin that is due, one after the other, in this thread (polls_due, poll_plugin)."""
+        created = []
+        for instance in self.polls_due(force):
+            created += self.poll_plugin(instance)
         return created
 
     def _polls_events(self, instance: str) -> bool:
@@ -2292,7 +2316,13 @@ class Engine:
                                 decision="run", status="done", args={"key": key, "from_file": True},
                                 summary=f"Set {name} credential {key} from the file its sidecar wrote")
 
-    def tick(self) -> None:
+    # the tick's steps that ask plugins something over the network: the server runs them beside the tick
+    PLUGIN_STEPS = ("poll_triggers", "check_plugins")
+
+    def tick(self, plugins: bool = True) -> None:
+        """One round of the worker's upkeep. `plugins=False` (the server): without the steps that ask
+        plugins something, which the server runs beside the tick, one job per plugin
+        (server.start_plugin_polls, start_plugin_checks); a plugin that hangs then delays nothing here."""
         self.last_tick = clock.now().timestamp()
         for step in (self.approvals.expire, self.sends.tick, self.tasks.expire_leases, self.run_routines,
                      self.feed.announce_due_tasks,
@@ -2302,6 +2332,8 @@ class Engine:
                      self.guard.stop_if_idle,
                      self.extractor.stop_if_idle, self.embedder.stop_if_idle, self.embedder.ensure_downloaded,
                      self.prune_uploads, self.prune_tables, self.owner_questions.sweep, self.egress.sweep):
+            if not plugins and step.__name__ in self.PLUGIN_STEPS:
+                continue
             try:
                 step()
             except Exception:  # noqa: BLE001 - the worker must keep running
