@@ -141,6 +141,8 @@ class Engine:
         self.registry.mcp.screen = self._screen_texts  # MCP tool descriptions reach agents as they are
         self.registry.mcp.tell = self._mcp_tools_changed
         self.lock = threading.RLock()  # serializes policy checks with the journal writes they count
+        self._reverting: set[int] = set()  # journal entries a revert is undoing right now (revert_entry)
+        self._reverting_lock = threading.Lock()
         self._local = threading.local()
         self._checked: dict[str, float] = {}  # plugin -> last credentials check (timestamp)
         self._last_sweep = 0.0
@@ -1231,7 +1233,23 @@ class Engine:
     def revert_entry(self, entry_id: int, force: bool = False, session_id: str | None = None) -> dict:
         """Undo one journal entry (and the later changes to the same object first). `session_id`: an agent
         undoing its own change (agent_undo); the revert is journaled under its session, and it gets no
-        entry_reverted event for what it did itself."""
+        entry_reverted event for what it did itself.
+
+        One revert of an entry runs at a time: a second one that comes while the plugin is still undoing (a
+        double tap, `doorman undo` beside the owner's Revert) is skipped, since both would pass the "changed
+        since" check and both undo. A plugin that fails mid-undo leaves a failed revert in the journal."""
+        with self._reverting_lock:
+            if entry_id in self._reverting:
+                return {"reverted": [], "conflicts": [], "failed": [],
+                        "skipped": [{"entry_id": entry_id, "reason": "is being reverted right now"}]}
+            self._reverting.add(entry_id)
+        try:
+            return self._revert_claimed(entry_id, force, session_id)
+        finally:
+            with self._reverting_lock:
+                self._reverting.discard(entry_id)
+
+    def _revert_claimed(self, entry_id: int, force: bool, session_id: str | None) -> dict:
         entry = self.journal.get(entry_id)
         if entry is None:
             raise Denied("no such journal entry", "not_found")
@@ -1250,35 +1268,42 @@ class Engine:
             if sub["conflicts"] or sub["skipped"] or sub["failed"]:
                 result["skipped"].append({"entry_id": entry_id, "reason": f"depends on entry {dependent['id']}"})
                 return result
-        partial = None  # field -> value before, when only this action's fields are put back
-        if tool.can_check_drift() and entry["object_ref"]:
-            now = tool.current(entry["object_ref"])
-            seen = lambda state: self._comparable(tool, state)  # noqa: E731
-            if canonical(seen(now)) != canonical(seen(entry["after"])) and not force:
-                before, after, current = seen(entry["before"]), seen(entry["after"]), seen(now)
-                if before is None or after is None or current is None:
-                    clash = ["the whole object"]  # created, deleted, or gone since
+        partial, new_ref, broke = None, None, None
+        try:
+            # partial: field -> value before, when only this action's fields are put back
+            if tool.can_check_drift() and entry["object_ref"]:
+                now = tool.current(entry["object_ref"])
+                seen = lambda state: self._comparable(tool, state)  # noqa: E731
+                if canonical(seen(now)) != canonical(seen(entry["after"])) and not force:
+                    before, after, current = seen(entry["before"]), seen(entry["after"]), seen(now)
+                    if before is None or after is None or current is None:
+                        clash = ["the whole object"]  # created, deleted, or gone since
+                    else:
+                        clash = [f for f in changed_fields(before, after)
+                                 if canonical(current.get(f)) != canonical(after.get(f))]
+                    if not clash and tool.can_undo_fields():
+                        partial = {f: before.get(f) for f in changed_fields(before, after)}
+                    else:
+                        reason = ("changed again since" if clash else
+                                  "other fields changed since, and this tool can only put back the whole object")
+                        result["conflicts"].append({"entry_id": entry_id, "before": entry["before"],
+                                                    "after": entry["after"], "now": now, "fields": clash,
+                                                    "reason": reason})
+                        return result
+                if partial is not None:
+                    new_ref = (tool.undo_fields(entry["object_ref"], partial, now)
+                               if type(tool).undo_fields is not Tool.undo_fields
+                               else tool.undo(entry["object_ref"], entry["before"], entry["after"]))
                 else:
-                    clash = [f for f in changed_fields(before, after)
-                             if canonical(current.get(f)) != canonical(after.get(f))]
-                if not clash and tool.can_undo_fields():
-                    partial = {f: before.get(f) for f in changed_fields(before, after)}
-                else:
-                    reason = ("changed again since" if clash else
-                              "other fields changed since, and this tool can only put back the whole object")
-                    result["conflicts"].append({"entry_id": entry_id, "before": entry["before"],
-                                                "after": entry["after"], "now": now, "fields": clash,
-                                                "reason": reason})
-                    return result
-            if partial is not None:
-                new_ref = (tool.undo_fields(entry["object_ref"], partial, now)
-                           if type(tool).undo_fields is not Tool.undo_fields
-                           else tool.undo(entry["object_ref"], entry["before"], entry["after"]))
+                    new_ref = tool.undo(entry["object_ref"], entry["before"], entry["after"])
             else:
                 new_ref = tool.undo(entry["object_ref"], entry["before"], entry["after"])
-        else:
-            new_ref = tool.undo(entry["object_ref"], entry["before"], entry["after"])
-        problem = self._check_undo(tool, new_ref or entry["object_ref"], entry)
+        except Exception as exc:  # noqa: BLE001 - a plugin that fails mid-undo: written down, not lost
+            log.exception("reverting entry %s failed", entry_id)
+            broke = f"{type(exc).__name__}: {exc}"
+        # a failed undo may have put part of the object back: say so rather than check a half-done state
+        problem = (f"the undo failed: {broke}" if broke
+                   else self._check_undo(tool, new_ref or entry["object_ref"], entry))
         self.search.poke(entry["plugin"])
         revert_id = self.journal.create(
             kind="revert", reverts=entry_id, plugin=entry["plugin"], tool=entry["tool"], session_id=session_id,
