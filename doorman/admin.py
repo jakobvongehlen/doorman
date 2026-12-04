@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import backup, clock, config, upkeep
+from . import backup, clock, config, datalock, upkeep
 from .auth import MIN_PASSWORD
 from .engine import Engine
 from .db import SchemaTooNew
@@ -61,7 +61,10 @@ def cmd_serve(args) -> None:
     sign_in_fits(engine)
     if engine.config.get("dev_owner_token"):
         logging.warning("dev_owner_token is set: anyone with it can act as the owner. Remove it in production.")
-    asyncio.run(serve(engine))
+    try:
+        asyncio.run(serve(engine))
+    except datalock.InUse as exc:
+        sys.exit(f"refusing to start: {exc}. Stop that one first, or give this one a data_dir of its own")
 
 
 def cmd_key(args) -> None:
@@ -395,6 +398,8 @@ def cmd_restore(args) -> None:
         sys.exit(f"restore failed: {exc}")
     print(f"restored the backup from {manifest['created']} into {data_dir}. Start Doorman with the same "
           f"vault key as before (DOORMAN_VAULT_KEY or vault.key).")
+    if manifest.get("set_aside"):
+        print(f"What was there before is in {manifest['set_aside']}: delete it once the restored Doorman runs well.")
 
 
 def cmd_guard(args) -> None:

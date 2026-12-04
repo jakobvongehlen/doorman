@@ -42,6 +42,10 @@ sed -i 's|^public_url:.*|public_url: http://localhost:8711|' doorman.yaml
 .venv/bin/doorman-admin serve
 ```
 
+`doorman.yaml` is checked at every start: a setting Doorman doesn't know (a typo) or one of the wrong shape
+stops it and names the line to fix. Only one Doorman runs on a data folder at a time; a second
+`doorman-admin serve` on the same folder stops at once.
+
 The vault key is made on the first start and kept in `data/vault.key`. Set `DOORMAN_VAULT_KEY` instead
 to keep it away from the data it opens; Needs attention reminds you until you do
 (`vault_key_file_warn: false` on a dev instance). `owner_listen` and `agent_listen` in `doorman.yaml` say
@@ -133,6 +137,11 @@ backup:
   image with `apt-get install rclone`) and mount its configuration.
 - **In a backup:** the database, every plugin's data, the encrypted vault and `doorman.yaml`, checked by
   SHA-256, taken while Doorman runs.
+- **A restore** needs Doorman stopped and refuses while it runs, `--force` or not. It copies the backup
+  into the data folder first and swaps it in only when all of it is there, so one that breaks off (a full
+  disk) changes nothing. What the folder held before (the database, the vault, the plugins' data, with
+  anything newer than the backup) is set aside as `data/.before-restore-<time>`: delete it once the
+  restored Doorman runs well.
 - **Not in a backup:** the vault key; the search index, which the plugins fill again after a restore
   ([Search](search.md#looking-after-the-index)); the file archive's files, only their index and tags.
   Back the archive folder up with your other files, or add it to `backup.extra_paths`.

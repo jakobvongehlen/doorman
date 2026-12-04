@@ -310,13 +310,31 @@ def clear_derived(root: Path) -> list[Path]:
     return cleared
 
 
+# what a backup holds of the data directory (make_backup): a restore replaces exactly these
+RESTORED = ("doorman.db", "vault.enc", "plugins")
+SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
+
+
 def restore(backup: Path, data_dir: Path, config_path: Path | None = None, force: bool = False,
             extra_paths: list[str] | None = None) -> dict:
-    """Put a backup back. Doorman must be stopped. The vault key isn't in the backup: it comes from
-    DOORMAN_VAULT_KEY or the vault.key you kept elsewhere. Derived folders (.no-backup) are deleted first.
+    """Put a backup back. Doorman must be stopped: while it holds the data directory (datalock) this refuses,
+    `force` or not. The vault key isn't in the backup: it comes from DOORMAN_VAULT_KEY or the vault.key you
+    kept elsewhere.
+
+    The backup's files are first copied into a folder of their own inside the data directory; only when all
+    of them are there is what the directory holds of the same (the database, the vault, the plugins' data) set
+    aside into `.before-restore-<time>` and the copy moved into place. So a restore that breaks off (a full
+    disk) changes nothing, and nothing newer than the backup stays behind beside a journal that doesn't know
+    it; it is in the folder set aside, to delete once the restored Doorman runs well. What a backup doesn't
+    hold (the vault key, the file archive's files) isn't touched. Derived folders (.no-backup) go with the
+    old data and are built again.
 
     Extras (backup.extra_paths, e.g. the WhatsApp session) go back where they were backed up from, or to
-    the path in `extra_paths` with the same last component when the layout changed."""
+    the path in `extra_paths` with the same last component when the layout changed.
+
+    Returns the backup's manifest, with `set_aside`: the folder with what was there before, or None."""
+    from . import datalock
+
     backup, data_dir = Path(backup), Path(data_dir)
     manifest = verify(backup)
     if (data_dir / "doorman.db").exists() and not force:
@@ -331,12 +349,15 @@ def restore(backup: Path, data_dir: Path, config_path: Path | None = None, force
         dest = Path(targets[extra.name])
         if dest.exists() and not force:
             raise BackupError(f"{dest} exists; stop what uses it and pass --force to replace it")
-    data_dir.mkdir(parents=True, exist_ok=True)
-    clear_derived(data_dir / "plugins")
+    try:
+        lock = datalock.take(data_dir)
+    except datalock.InUse as exc:
+        raise BackupError(f"{exc}: stop it first, then restore") from None
+    try:
+        aside = _replace_data(backup / "data", data_dir)
+    finally:
+        lock.close()
     clear_derived(data_dir / "search")  # Doorman's search index: the plugins feed it again from the start
-    for path in sorted((backup / "data").rglob("*")):
-        if path.is_file():
-            _put_back(path, data_dir / path.relative_to(backup / "data"))
     for extra in extras:
         dest = Path(targets[extra.name])
         if extra.is_dir():
@@ -349,4 +370,45 @@ def restore(backup: Path, data_dir: Path, config_path: Path | None = None, force
             _put_back(extra, dest)
     if config_path and (backup / "doorman.yaml").exists():
         shutil.copy2(backup / "doorman.yaml", config_path)
-    return manifest
+    return {**manifest, "set_aside": aside}
+
+
+def _replace_data(source: Path, data_dir: Path) -> Path | None:
+    """The backup's data in place of the data directory's, all or nothing. Returns where the old went."""
+    stamp = clock.now().strftime("%Y%m%d-%H%M%S")
+    staged, aside = data_dir / f".restore-{stamp}", data_dir / f".before-restore-{stamp}"
+    for leftover in (staged, aside):
+        if leftover.exists():
+            raise BackupError(f"{leftover} is in the way (an earlier restore at the same second?): remove it")
+    try:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                dest = staged / path.relative_to(source)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dest)
+    except OSError as exc:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise BackupError(f"couldn't copy the backup into {data_dir} ({exc}); nothing was changed") from None
+    # from here on only renames inside one folder: each either happens or doesn't
+    moved: list[tuple[Path, Path]] = []
+    try:
+        old = [data_dir / name for name in RESTORED] + [
+            data_dir / f"doorman.db{suffix}" for suffix in SQLITE_SIDE_FILES]  # never replayed over the new one
+        for path in old:
+            if path.exists() or path.is_symlink():
+                aside.mkdir(exist_ok=True)
+                path.rename(aside / path.name)
+                moved.append((aside / path.name, path))
+        for name in RESTORED:
+            if (staged / name).exists():
+                (staged / name).rename(data_dir / name)
+                moved.append((data_dir / name, staged / name))
+    except OSError as exc:
+        for now, was in reversed(moved):  # back to how it was
+            now.rename(was)
+        shutil.rmtree(staged, ignore_errors=True)
+        if aside.is_dir():
+            aside.rmdir()
+        raise BackupError(f"couldn't put the backup in place ({exc}); nothing was changed") from None
+    shutil.rmtree(staged, ignore_errors=True)
+    return aside if aside.is_dir() else None

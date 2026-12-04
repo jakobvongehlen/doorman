@@ -7,7 +7,7 @@ import time
 
 import uvicorn
 
-from . import upkeep
+from . import datalock, upkeep
 from .api.agent import create_agent_app
 from .api.owner import create_owner_app
 from .engine import Engine
@@ -221,6 +221,9 @@ async def _worker(engine: Engine, interval: float) -> None:
 
 
 async def serve(engine: Engine) -> None:
+    # held until this process ends: a second server on the same data directory stops here, before it marks
+    # this one's sends as cut off, and a restore refuses while this one runs (datalock.py)
+    engine.data_lock = datalock.take(engine.config.data_dir)
     recovered = engine.recover_interrupted()
     if recovered["sends"] or recovered["writes"] or recovered["approved"]:
         log.warning("cut off by the last stop: sends %s (now 'unknown'), writes %s (now failed), approved "
@@ -247,3 +250,4 @@ async def serve(engine: Engine) -> None:
         await asyncio.to_thread(stop_all)  # each plugin's process gets a friendly exit
         await asyncio.to_thread(engine.guard.stop)
         await asyncio.to_thread(engine.extractor.stop)
+        engine.data_lock.close()
