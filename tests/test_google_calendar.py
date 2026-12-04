@@ -351,8 +351,9 @@ def test_invitation_trigger_counts_a_series_once(gcal):
     engine, agent, google = gcal
     plugin = engine.registry.instance("gcal")
     _, cursor = plugin.poll_events(None)
-    for day in (20, 27):
-        google.add(ME, "Standup", f"2026-11-{day}T09:00:00+01:00", f"2026-11-{day}T09:15:00+01:00",
+    for days in (7, 14):  # ahead of today: only invitations still to come are announced
+        start = clock.now().replace(microsecond=0) + timedelta(days=days)
+        google.add(ME, "Standup", start.isoformat(), (start + timedelta(minutes=15)).isoformat(),
                    attendees=[ME, "lead@company.example"], organizer="lead@company.example",
                    recurringEventId="standup")
     events, cursor = plugin.poll_events(cursor)
