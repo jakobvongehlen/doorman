@@ -375,6 +375,7 @@ def test_lift_and_lift_on_resume(engine):
 
 def test_agent_facing_texts_are_neutral():
     skill = (ROOT / "doorman/agent_skill/SKILL.md").read_text()
+    skill += "".join(path.read_text() for path in (ROOT / "doorman/agent_skill/topics").glob("*.md"))
     script = (ROOT / "doorman/agent_skill/scripts/doorman.py").read_text()
     for text in (engine_module.KEY_PAUSED, skill, script):
         assert "honeytoken" not in text.lower() and "decoy" not in text.lower()

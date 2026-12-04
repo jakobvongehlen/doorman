@@ -55,7 +55,7 @@ doorman-reader = "doorman.reader:main"
 include = ["doorman*"]
 
 [tool.setuptools.package-data]
-"doorman" = ["owner_app/*", "owner_app/fonts/*", "agent_skill/*.md", "agent_skill/scripts/*.py", "plugins/*/manifest.yaml", "plugins/*/plugin.py", "doorman.example.yaml",
+"doorman" = ["owner_app/*", "owner_app/fonts/*", "agent_skill/*.md", "agent_skill/topics/*.md", "agent_skill/scripts/*.py", "plugins/*/manifest.yaml", "plugins/*/plugin.py", "doorman.example.yaml",
             "egress/data/*.txt"]
 
 [tool.pytest.ini_options]

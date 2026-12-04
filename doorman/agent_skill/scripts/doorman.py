@@ -995,7 +995,8 @@ def main(argv=None) -> None:
 
 def run_help(name: str | None, sub, out: str = "text") -> None:
     """doorman help: the commands, one line each. With a command's name its options (search, agenda and
-    recent also the parameters Doorman takes); with a read's or tool's name its parameters from Doorman."""
+    recent also the parameters Doorman takes); with a topic's name that part of the skill, which Doorman
+    hands out (`topics` lists them); with a read's or tool's name its parameters from Doorman."""
     if not name:
         if out == "json":
             show({"commands": {a.dest: a.help for a in sub._choices_actions}}, out)
@@ -1005,9 +1006,28 @@ def run_help(name: str | None, sub, out: str = "text") -> None:
         for action in sub._choices_actions:
             print(f"  {action.dest:<{width}}  {action.help}")
         print("\nStart with `doorman caps --brief` (what you may read and do). `doorman help <read or tool>` "
-              "shows one's parameters, `doorman help <command>` a command's options. Unsure what the owner "
-              "means? `doorman ask-owner \"...\"` asks them instead of guessing.")
+              "shows one's parameters, `doorman help <command>` a command's options. `doorman help topics` "
+              "lists the skill's reference (event types, refusal codes, recipes, ...); `doorman help <topic>` "
+              "prints one. Unsure what the owner means? `doorman ask-owner \"...\"` asks them instead of "
+              "guessing.")
         return
+    if name not in sub.choices and "." not in name:  # not a command, not a read or tool: a topic of the skill?
+        skill = api("GET", "/v1/skill/topics", query={"name": name})
+        if name == "topics":
+            if out == "json":
+                show({"topics": skill["topics"]}, out)
+                return
+            width = max((len(topic) for topic in skill["topics"]), default=0)
+            print("topics (doorman help <topic> prints one):")
+            for topic, title in skill["topics"].items():
+                print(f"  {topic:<{width}}  {title}")
+            return
+        if skill.get("text"):
+            if out == "json":
+                show({"topic": name, "text": skill["text"]}, out)
+            else:
+                print(skill["text"].rstrip())
+            return
     if name in sub.choices:
         if out == "json":
             if name in BOTH:

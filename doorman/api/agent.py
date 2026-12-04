@@ -88,13 +88,31 @@ def create_agent_app(engine: Engine) -> FastAPI:
 
     SKILL_DIR = Path(__file__).resolve().parent.parent / "agent_skill"
     SKILL_FILES = {"SKILL.md": "text/markdown; charset=utf-8", "scripts/doorman.py": "text/x-python; charset=utf-8"}
+    # the skill's reference, one file per topic: SKILL.md is the core every session loads, a topic is read
+    # when it is needed (doorman help <topic>; over MCP, caps with topic)
+    SKILL_FILES.update({f"topics/{path.name}": "text/markdown; charset=utf-8"
+                        for path in sorted((SKILL_DIR / "topics").glob("*.md"))})
+
+    def skill_reader(authorization: str | None) -> None:
+        """Any working agent key may read the skill: an agent installs it with nothing but its key."""
+        token = authorization.split(" ", 1)[1] if authorization and authorization.lower().startswith("bearer ") else None
+        if engine.auth.key_from_token(token) is None:
+            raise Denied(REVOKED, "unauthenticated")
+
+    @app.get("/v1/skill/topics")
+    def skill_topics(name: str | None = None, authorization: str | None = Header(None)):
+        """The skill's topics, each with its title. With `name`, that topic's `text` as well (null when
+        there is no such topic)."""
+        skill_reader(authorization)
+        texts = {path.split("/")[1][:-3]: (SKILL_DIR / path).read_text()
+                 for path in SKILL_FILES if path.startswith("topics/")}
+        out = {"topics": {topic: text.split("\n", 1)[0].lstrip("# ").strip() for topic, text in texts.items()}}
+        return {**out, "name": name, "text": texts.get(name)} if name else out
 
     @app.get("/v1/skill/{path:path}")
     def skill_file(path: str, authorization: str | None = Header(None)):
         """The doorman skill, so an agent can install it with nothing but its key."""
-        token = authorization.split(" ", 1)[1] if authorization and authorization.lower().startswith("bearer ") else None
-        if engine.auth.key_from_token(token) is None:
-            raise Denied(REVOKED, "unauthenticated")
+        skill_reader(authorization)
         if path not in SKILL_FILES:
             raise Denied("no such skill file", "not_found")
         return Response((SKILL_DIR / path).read_bytes(), media_type=SKILL_FILES[path])
