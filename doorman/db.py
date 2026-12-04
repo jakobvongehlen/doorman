@@ -213,6 +213,12 @@ CREATE TABLE IF NOT EXISTS mcp_tools (
     instance TEXT, name TEXT, spec TEXT, hint_read INTEGER, first_read INTEGER, treat_as TEXT,
     allowed INTEGER DEFAULT 0, first_seen TEXT, initial INTEGER DEFAULT 0, removed TEXT,
     PRIMARY KEY(instance, name));
+
+-- calls an agent sent with an Idempotency-Key (callkeys.py): a repeat gets `answer` instead of running again.
+-- state: running, done, or interrupted (Doorman stopped while it ran)
+CREATE TABLE IF NOT EXISTS call_keys (
+    key_id INTEGER, request_key TEXT, digest TEXT, state TEXT, answer TEXT, created TEXT,
+    PRIMARY KEY(key_id, request_key));
 """
 
 

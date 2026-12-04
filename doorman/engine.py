@@ -16,6 +16,7 @@ from croniter import croniter
 from . import archive_copy, clock, retention, sanitize, spotlight, structure, upkeep
 from .approvals import Approvals
 from .auth import ROLES, Auth
+from .callkeys import CallKeys
 from .db import Database
 from .agent_setup import AgentSetup
 from .embedder import Embedder
@@ -152,6 +153,7 @@ class Engine:
         self._tables_pruned = 0.0
         self.jobs: dict[str, dict] = {}       # "plugin.job" -> its last run (server.start_jobs)
         self.tasks = Tasks(self)              # tasks and the lease an agent holds on one (tasks.py)
+        self.call_keys = CallKeys(self.db)    # calls sent with a key run once (callkeys.py)
         self.approvals = Approvals(self)      # what waits for the owner's word (approvals.py)
         self.plugin_setup = PluginSetup(self) # plugins as the owner sets them up (plugin_setup.py)
         self.setup = AgentSetup(self)         # what agents may change about the setup (agent_setup.py)
@@ -1099,6 +1101,7 @@ class Engine:
             else:
                 self._fail(row["id"], tool, entry["args"], entry["before"], "Doorman stopped during this action")
         approved = self.db.all("SELECT id FROM journal WHERE status='approved' AND kind='action'")
+        self.call_keys.recover()  # a repeat of a call that was running is told so, not run again
         return {"sends": [r["id"] for r in sends], "writes": [r["id"] for r in writes],
                 "approved": [r["id"] for r in approved], "changesets": self._close_interrupted_changesets()}
 

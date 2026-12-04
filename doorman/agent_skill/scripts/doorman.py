@@ -14,9 +14,11 @@ import argparse
 import datetime
 import difflib
 import hashlib
+import http.client
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -70,6 +72,11 @@ class Unreachable(Exception):
     """Doorman didn't answer, or answered 5xx; `doorman watch` waits and tries again."""
 
 
+class NoAnswer(Unreachable):
+    """The request was sent and no answer came back (a timeout, a dropped connection): Doorman may have
+    carried it out."""
+
+
 class Refused(Exception):
     def __init__(self, code: int, payload: dict):
         super().__init__(payload.get("reason") or payload.get("error") or f"HTTP {code}")
@@ -98,7 +105,9 @@ def now() -> float:
 
 
 def api(method: str, path: str, body=None, query: dict | None = None, raise_errors: bool = False,
-        raw: bytes | None = None, extra_headers: dict | None = None, timeout: float = 120):
+        raw: bytes | None = None, extra_headers: dict | None = None, timeout: float = 120, once: bool = False):
+    """`once`: the request carries an Idempotency-Key, so its caller asks again instead of giving up: a lost
+    answer raises NoAnswer, and "still running" (429 busy) raises Refused."""
     base = os.environ.get("DOORMAN_URL", "http://127.0.0.1:8710").rstrip("/")
     token = os.environ.get("DOORMAN_TOKEN")
     if not token:
@@ -124,15 +133,51 @@ def api(method: str, path: str, body=None, query: dict | None = None, raise_erro
             payload = {"error": str(exc)}
         if raise_errors:
             raise (Unreachable(f"HTTP {exc.code}") if exc.code >= 500 else Refused(exc.code, payload)) from None
+        if once and exc.code == 429 and payload.get("code") == "busy":
+            raise Refused(exc.code, payload) from None
         print(json.dumps(payload, ensure_ascii=False))
         what = "denied" if exc.code in (401, 403) else "error"
         reason = payload.get("reason") or payload.get("error") or payload.get("detail") or f"HTTP {exc.code}"
         print(f"{what} ({payload.get('code', exc.code)}): {reason}", file=sys.stderr)
         sys.exit(EXIT_DENIED if exc.code in (401, 403) else EXIT_ERROR)
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+    except urllib.error.URLError as exc:  # no connection, or it broke before the request was out: nothing ran
         if raise_errors:
-            raise Unreachable(str(getattr(exc, "reason", exc))) from None
-        sys.exit(f"doorman unreachable at {base}: {getattr(exc, 'reason', exc)}")
+            raise Unreachable(str(exc.reason)) from None
+        sys.exit(f"doorman unreachable at {base}: {exc.reason}")
+    except (TimeoutError, ConnectionError, http.client.HTTPException) as exc:  # sent, and no answer came back
+        why = str(exc) or type(exc).__name__
+        if raise_errors or once:
+            raise NoAnswer(why) from None
+        if method == "GET":
+            sys.exit(f"doorman unreachable at {base}: {why}")
+        sys.exit(f"no answer from doorman at {base}: {why}. The request was sent, so it may have been carried "
+                 "out: look before you send it again (doorman journal, doorman status)")
+
+
+CALL_PATIENCE = 330  # seconds `doorman call` keeps asking for its answer: longer than a plugin gets for a call
+
+
+def call_once(name: str, body: dict, key: str) -> dict:
+    """One tool call under an Idempotency-Key. When no answer comes back (this side gave up after two
+    minutes, the connection dropped) the same call is asked for again with the same key: Doorman runs it
+    once and hands the repeat the first answer, or says it is still running."""
+    began, told = now(), False
+    while True:
+        pause = 1.0
+        try:
+            return api("POST", f"/v1/tools/{name}", body, extra_headers={"Idempotency-Key": key}, once=True)
+        except NoAnswer as exc:
+            why = str(exc)
+        except Refused as exc:  # the first request still runs on Doorman's side
+            why, pause = "still running", float(exc.payload.get("retry_after") or 5)
+        if now() - began >= CALL_PATIENCE:
+            sys.exit(f"no answer from doorman for this call ({why}): it may have run. Ask for its answer with "
+                     f"the same key, which can't run it twice (doorman call {name} ... --key {key}), or look at "
+                     "doorman journal")
+        if not told:
+            print(f"no answer yet ({why}); asking again with the same key, the call runs once", file=sys.stderr)
+            told = True
+        time.sleep(pause)
 
 
 def usage_error(message: str) -> None:
@@ -605,6 +650,8 @@ def main(argv=None) -> None:
     call.add_argument("fields", nargs="*")
     call.add_argument("--json")
     call.add_argument("--task", type=int)
+    call.add_argument("--key", help="a name of your own for this call (default: a new one each time). The same "
+                                    "call sent again with the same key runs once and gets the first answer")
     call.add_argument("--wait", type=int, default=0, help="when it waits for the owner (a send), wait up to N "
                                                           "seconds for the outcome; exits as doorman wait does")
 
@@ -803,8 +850,8 @@ def main(argv=None) -> None:
             params["limit"] = args.limit
         show_spotlit(api("POST", "/v1/read/recent", {"params": params}), "data", out=args.out, rows=recent_rows)
     elif args.cmd == "call":
-        out = api("POST", f"/v1/tools/{args.name}", {"args": parse_fields(args.fields, args.json),
-                                                     "task_id": args.task})
+        out = call_once(args.name, {"args": parse_fields(args.fields, args.json), "task_id": args.task},
+                        args.key or secrets.token_hex(8))
         if args.wait <= 0 or not isinstance(out.get("entry_id"), int):
             show(out, args.out)
             return

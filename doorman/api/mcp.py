@@ -89,8 +89,14 @@ TOOLS = [
     {"name": "call", "title": "Use a tool",
      "description": "Run one tool, e.g. notes.create or mail.send, with its arguments (caps shows them). A "
                     "write that can be undone runs at once; a send waits for the owner (status "
-                    "waiting_approval): follow it with wait, using the entry_id.",
-     "inputSchema": _schema({"name": {"type": "string"}, "args": {"type": "object"}}, ["name"]),
+                    "waiting_approval): follow it with wait, using the entry_id. Give each call a key "
+                    "of your own making (any short text, new for every call): when a call's answer never "
+                    "reached you, send it again with the same key and arguments, and it gets the first "
+                    "answer (marked repeat) instead of running twice. Without a key, never send a call "
+                    "again before read journal shows it didn't run.",
+     "inputSchema": _schema({"name": {"type": "string"}, "args": {"type": "object"},
+                             "key": {"type": "string", "description": "makes the call safe to send again"}},
+                            ["name"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
                      "openWorldHint": True}},
     {"name": "undo", "title": "Undo a change you made",
@@ -293,8 +299,9 @@ async def _call(app: FastAPI, request: Request, name: str, args: dict) -> str:
             args = {k: v for k, v in args.items() if k not in ("start", "end", "invitations")}
             return _text(await go("POST", "/v1/read/search", {"params": args}))
         if name == "call":
+            once = {"headers": {"Idempotency-Key": str(args["key"])}} if args.get("key") else {}
             return _text(await go("POST", f"/v1/tools/{quote(str(args.get('name') or ''), safe='.')}",
-                                  {"args": args.get("args") or {}}))
+                                  {"args": args.get("args") or {}}, **once))
         if name == "undo":
             if args.get("entry") is not None:
                 return _text(await go("POST", f"/v1/journal/{int(args['entry'])}/undo", {}))

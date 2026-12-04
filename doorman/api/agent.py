@@ -323,18 +323,28 @@ def create_agent_app(engine: Engine) -> FastAPI:
                 uploading[key["id"]] -= 1
 
     @app.post("/v1/tools/{name}")
-    async def call(name: str, request: Request, who=Depends(caller)):
+    async def call(name: str, request: Request, idempotency_key: str | None = Header(None), who=Depends(caller)):
+        """With an Idempotency-Key header the call runs once: sent again with the same key (the answer got
+        lost, the client gave up waiting) it gets the first answer, marked `repeat` (callkeys.py)."""
         key, session = who
         body = unmark(_object(await _json(request)))
         task_arg(body, session)
-        if name in SETUP_TOOLS:  # Doorman's own setup (agent_setup.py)
-            return await run_in_threadpool(engine.setup.call, session, key, name, _object(body.get("args", {})))
-        result = await run_in_threadpool(engine.call_tool, session, key, name, _object(body.get("args", {})))
-        if "summary" in result:
-            result["summary"] = engine.redactor.text(result["summary"] or "")
-        # a write's result can carry text from outside (a sync's output): no invisible or look-alike characters
-        result = sanitize.clean_value(result)[0]
-        return engine.for_agent(result, name.split(".", 1)[0])
+
+        def run() -> dict:
+            if name in SETUP_TOOLS:  # Doorman's own setup (agent_setup.py)
+                return engine.setup.call(session, key, name, _object(body.get("args", {})))
+            result = engine.call_tool(session, key, name, _object(body.get("args", {})))
+            if "summary" in result:
+                result["summary"] = engine.redactor.text(result["summary"] or "")
+            # a write's result can carry text from outside (a sync's output): no invisible or look-alike characters
+            result = sanitize.clean_value(result)[0]
+            return engine.for_agent(result, name.split(".", 1)[0])
+
+        if idempotency_key is None:
+            return await run_in_threadpool(run)
+        # the key is kept in the thread that runs the call: a client that hangs up cancels this request, not
+        # the call, and its key must not be free again while the call still runs
+        return await run_in_threadpool(engine.call_keys.once, key["id"], idempotency_key, name, body, run)
 
     @app.post("/v1/changesets")
     def propose(body: dict = Body(...), who=Depends(caller)):
