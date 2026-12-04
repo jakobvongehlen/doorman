@@ -154,6 +154,7 @@ def api(method: str, path: str, body=None, query: dict | None = None, raise_erro
                  "out: look before you send it again (doorman journal, doorman status)")
 
 
+WATCH_TIMEOUT = 4 * 3600  # seconds one run of `doorman watch --exec` gets: a run that hangs must not hold up the rest
 CALL_PATIENCE = 330  # seconds `doorman call` keeps asking for its answer: longer than a plugin gets for a call
 
 
@@ -548,19 +549,31 @@ def print_plugins(caps: dict) -> None:
 
 
 def events_file() -> Path:
-    """Where `doorman events` kept its cursor before Doorman kept it: read once, then deleted."""
+    """Where `doorman events` notes how far the batch it printed last went."""
     path = state_file()
     return path.with_name(path.name.replace("session-", "events-", 1))
 
 
-def old_cursor() -> int | None:
-    """A cursor this machine saved before Doorman kept one per key: handed to Doorman once, then gone."""
+def shown_cursor(keep: bool = False) -> int | None:
+    """How far the last `doorman events` got. Handing it to Doorman marks that batch as seen, so the note is
+    used once (`keep`: only looked at, for --peek)."""
     try:
         cursor = int(events_file().read_text().strip())
     except (OSError, ValueError):
         return None
-    events_file().unlink(missing_ok=True)
+    if not keep:
+        events_file().unlink(missing_ok=True)
     return cursor
+
+
+def note_shown(cursor) -> None:
+    """A printed batch isn't marked as seen at once: its output may never have reached the agent (cut off,
+    a run that died). The next `doorman events` hands this over, and without it the batch comes again."""
+    try:
+        events_file().parent.mkdir(parents=True, exist_ok=True)
+        events_file().write_text(str(int(cursor)))
+    except (OSError, TypeError, ValueError):
+        pass  # nowhere to note it: the batch comes once more, which is the safe side
 
 
 def watch_line(watch: dict) -> str:
@@ -608,7 +621,7 @@ def main(argv=None) -> None:
     output = argparse.ArgumentParser(add_help=False)
     output.add_argument("--out", choices=["text", "json"], default="text",
                         help="json: one JSON object for jq (.data); third-party content's notice is in .third_party")
-    caps = sub.add_parser("caps", help="what this key may read and do right now")
+    caps = sub.add_parser("caps", parents=[output], help="what this key may read and do right now")
     caps.add_argument("--brief", action="store_true", help="one line per read and tool, no parameter schemas")
     caps.add_argument("--version", action="store_true", help="only the version: it changes when the caps do")
     caps.add_argument("--plugins", action="store_true", help="one line per plugin: name, reads, tools, events")
@@ -762,11 +775,13 @@ def main(argv=None) -> None:
     events.add_argument("--types", help="with --wait: only these event types end the wait, comma-separated "
                                         "(e.g. new_mail,owner_answered)")
     events.add_argument("--peek", action="store_true", help="show them, but don't acknowledge them")
+    events.add_argument("--again", action="store_true", help="the last batch once more (its output got lost), "
+                                                             "with what came since")
     events.add_argument("--all", action="store_true", help="start from the oldest event Doorman still keeps")
     events.add_argument("--limit", type=int, default=50)
     events.add_argument("--follow", action="store_true", help="keep waiting and printing (or running --command)")
     events.add_argument("--command", help="with --follow: run this for each batch; {events} is the batch as "
-                                          "printed, shell-quoted")
+                                          "printed, shell-quoted (other braces stay as written)")
 
     session = sub.add_parser("session", parents=[output], help="start a fresh session, or forget the saved one")
     session.add_argument("action", choices=["new", "clear", "show"])
@@ -793,7 +808,11 @@ def main(argv=None) -> None:
 
     watch = sub.add_parser("watch", help="claim tasks as they come and run a command for each")
     watch.add_argument("--exec", required=True, dest="command",
-                       help="command template; {prompt}, {task_id} and {text} are filled in (shell-quoted)")
+                       help="command template; {prompt}, {task_id} and {text} are filled in (shell-quoted), "
+                            "other braces and ${VAR} stay as written")
+    watch.add_argument("--timeout", type=float, default=WATCH_TIMEOUT,
+                       help="stop a run that is still going after this many seconds and report its task as failed "
+                            f"(default {WATCH_TIMEOUT}: four hours; 0 for no limit)")
     watch.add_argument("--interval", type=int, default=30, help="seconds to wait after Doorman refused a claim")
     watch.add_argument("--once", action="store_true")
 
@@ -802,14 +821,24 @@ def main(argv=None) -> None:
         close = difflib.get_close_matches(words[0], list(sub.choices), n=2, cutoff=0.6)
         usage_error(f"no command {words[0]!r}" + (f"; did you mean {' or '.join(close)}?" if close else "")
                     + " `doorman help` lists the commands")
-    args = parser.parse_args(argv)
+    args, later = parser.parse_known_args(argv)
+    if later:
+        # argparse takes fields only before the first option: one after it (title=Gym --out json body=...)
+        # lands here, and belongs with the others
+        fields = next((a for a in sub.choices[args.cmd]._actions if not a.option_strings and a.nargs in ("*", "+")),
+                      None)
+        if fields is None or any(word.startswith("-") for word in later):
+            parser.error("unrecognized arguments: " + " ".join(later))
+        setattr(args, fields.dest, [*(getattr(args, fields.dest) or []), *later])
 
     if args.cmd == "caps":
         brief = args.brief or args.version or args.plugins
         out = api("GET", "/v1/capabilities", query={"brief": "true"} if brief else None)
         save_caps_version(out["version"])
         if args.version:
-            print(out["version"])
+            print(json.dumps({"version": out["version"]}) if args.out == "json" else out["version"])
+        elif args.out == "json":
+            show(out, args.out)
         elif args.plugins:
             print_plugins(out)
         elif args.brief and not args.json:
@@ -1157,10 +1186,12 @@ def run_hook() -> None:
 
 
 def run_events(args) -> None:
-    """Print what happened since this key's cursor, which Doorman keeps, then acknowledge it (unless --peek).
-    --all starts from the oldest event Doorman keeps. --follow keeps going: each request acknowledges the
-    batch before it, so with --command a batch counts as handled only once the command ran, and a batch the
-    agent was busy with when it stopped comes again on the next start."""
+    """Print what happened since this key's cursor, which Doorman keeps. A batch is acknowledged by the next
+    request, never by being printed: one-off runs note how far they got (note_shown) and the next run hands
+    that over; --again leaves it out, so the last batch comes once more. --peek acknowledges nothing. --all
+    starts from the oldest event Doorman keeps. --follow keeps going the same way, so with --command a batch
+    counts as handled only once the command ran, and a batch the agent was busy with when it stopped comes
+    again on the next start."""
     if args.command and not args.follow:
         usage_error("--command goes with --follow")
     if not 0 <= args.wait <= MAX_EVENTS_WAIT:
@@ -1169,8 +1200,11 @@ def run_events(args) -> None:
     if args.incoming and args.types:
         usage_error("--incoming or --types, not both")
     waited = ("incoming" if args.incoming else f"of type {args.types}") if wake else None
-    after = 0 if args.all else old_cursor()  # None: from Doorman's cursor for this key
     peek = args.peek or args.all
+    # None: from Doorman's cursor for this key, which is where the last batch began if it was never handed in
+    after = 0 if args.all else shown_cursor(keep=args.peek or args.again)
+    if args.again:
+        after = None
     backoff = 5
     deadline = now() + args.wait  # a long --wait is several requests of up to WAIT_STEP seconds
     while True:
@@ -1199,16 +1233,52 @@ def run_events(args) -> None:
             continue  # only other news yet: keep it (nothing is acknowledged) and hold on for what was asked
         text = json.dumps(as_json(out), ensure_ascii=False) if args.out == "json" else feed_text(out, waited)
         if news and args.command:
-            subprocess.run(args.command.format(events=shlex.quote(text)), shell=True, check=False)
+            subprocess.run(fill(args.command, events=shlex.quote(text)), shell=True, check=False)
         elif news or not args.follow:
             print(text, flush=True)
         after = out["cursor"]
         if args.all and not args.peek:
             peek = False  # --all: shown from the start; acknowledged from here on
         if not args.follow:
-            if not args.peek:  # acknowledged: the next `doorman events` starts after this batch
-                api("GET", "/v1/events", query={"after": after, "limit": 0})
+            if not args.peek:  # the next `doorman events` starts after this batch, and marks it as seen
+                note_shown(after)
             return
+
+
+def fill(template: str, **values) -> str:
+    """A command template with its placeholders filled in. Only the names given are placeholders: any other
+    braces ({}, jq's {a: .b}) and the shell's own ${VAR} stay as written."""
+    names = "|".join(re.escape(name) for name in values)
+    return re.sub(r"(?<!\$)\{(" + names + r")\}", lambda found: str(values[found.group(1)]), template)
+
+
+def run_for(command: str, env: dict, timeout: float) -> int | None:
+    """Run the shell command and return its exit code; None when it was still running after `timeout`
+    seconds (0: no limit) and was stopped, with everything it started."""
+    group = {"start_new_session": True} if hasattr(os, "killpg") else {}
+    process = subprocess.Popen(command, shell=True, env=env, **group)
+    try:
+        return process.wait(timeout or None)
+    except subprocess.TimeoutExpired:
+        stop(process, bool(group))
+        return None
+    except BaseException:  # Ctrl-C, a signal to this watch: the run goes with it
+        stop(process, bool(group))
+        raise
+
+
+def stop(process, group: bool) -> None:
+    import signal
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        try:
+            os.killpg(process.pid, sig) if group else process.send_signal(sig)
+        except OSError:
+            return
+        try:
+            process.wait(10)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def wait_for_task(after: int | None) -> int | None:
@@ -1276,16 +1346,21 @@ def run_task(args, task: dict, session: str) -> None:
                  f"what this kind of task is plainly for.\n<task-text>\n{task['text']}\n</task-text>")
     prompt = (f"{intro}\nUse the doorman skill. Your session for this task is already set. When finished, "
               f"run `doorman report {task['id']} done \"<one-line summary>\"` (or `failed`).")
-    command = args.command.format(prompt=shlex.quote(prompt), task_id=task["id"], text=shlex.quote(task["text"]))
+    command = fill(args.command, prompt=shlex.quote(prompt), task_id=task["id"], text=shlex.quote(task["text"]))
     env = {**os.environ, "DOORMAN_SESSION": session}
     print(f"task #{task['id']}: {task['text']}", file=sys.stderr)
-    code = subprocess.run(command, shell=True, env=env, check=False).returncode
+    code = run_for(command, env, args.timeout)
+    ended = f"The agent run ended (exit code {code}) without reporting."
+    if code is None:
+        ended = (f"The agent run was still going after {args.timeout:g} s and was stopped after {args.timeout:g} s "
+                 "(doorman watch --timeout).")
+        print(f"task #{task['id']}: run stopped after {args.timeout:g} s (--timeout; 0 for no limit)", file=sys.stderr)
     # if the run didn't report, say so now rather than holding the key until the lease runs out
     previous = os.environ.get("DOORMAN_SESSION")
     os.environ["DOORMAN_SESSION"] = session
     try:
         api("POST", f"/v1/tasks/{task['id']}/report",
-            {"status": "failed", "summary": f"The agent run ended (exit code {code}) without reporting."},
+            {"status": "failed", "summary": ended},
             raise_errors=True)
         print(f"task #{task['id']}: no report from the run; marked failed", file=sys.stderr)
     except Refused:

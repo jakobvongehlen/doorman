@@ -201,7 +201,8 @@ def test_waiting_for_incoming_only_skips_the_agents_own_news(world, tmp_path, mo
     cli.main(["events", "--wait", "5", "--incoming"])
     out = capsys.readouterr().out
     assert '"send_result"' in out and "mail:m1" in out and "nothing incoming" not in out
-    assert queries[0]["wake"] == "incoming" and engine.feed.cursor(key) == engine.latest_event_id()
+    # printed and noted; the next `doorman events` hands the note in, which marks the batch as seen
+    assert queries[0]["wake"] == "incoming" and cli.shown_cursor(keep=True) == engine.latest_event_id()
     # nothing incoming before the time is up: says so, and still hands over the other news
     engine.feed.emit("approval_decided", [key["id"]], "approval:3", approval_id=3, decision="approved")
     ticks = iter(range(0, 1000, 3))
@@ -332,9 +333,10 @@ def test_the_cli_reads_from_the_cursor_doorman_keeps(world, tmp_path, monkeypatc
     assert "mail:m2" in capsys.readouterr().out and engine.feed.cursor(key) == 1
     cli.main(["events"])
     out = capsys.readouterr().out
-    assert "mail:m2" in out and "mail:m1" not in out and "<untrusted_" in out and engine.feed.cursor(key) == 2
+    assert "mail:m2" in out and "mail:m1" not in out and "<untrusted_" in out
+    assert engine.feed.cursor(key) == 1 and cli.shown_cursor(keep=True) == 2  # seen once the next is asked for
     cli.main(["events"])
-    assert "mail:m2" not in capsys.readouterr().out
+    assert "mail:m2" not in capsys.readouterr().out and engine.feed.cursor(key) == 2
     cli.main(["events", "--all", "--peek"])
     out = capsys.readouterr().out
     assert "mail:m1" in out and "mail:m2" in out and engine.feed.cursor(key) == 2
@@ -345,13 +347,13 @@ def test_the_cli_reads_from_the_cursor_doorman_keeps(world, tmp_path, monkeypatc
     out = capsys.readouterr().out
     assert out.splitlines()[0].startswith('{"id": 3') and '"task_created"' in out.splitlines()[0]
 
-    # a cursor saved on this machine before Doorman kept one is handed over once
-    cli.events_file().parent.mkdir(parents=True, exist_ok=True)
+    # the note of how far the last run got is handed over once (--follow starts from it too)
     cli.events_file().write_text("1")
     queries.clear()
     cli.main(["events", "--peek"])
-    assert queries[0]["after"] == 1 and not cli.events_file().exists()
+    assert queries[0]["after"] == 1 and cli.events_file().read_text() == "1"  # a peek leaves it
     capsys.readouterr()
+    cli.events_file().unlink()
 
     # --follow --command: each batch goes to the command and is acknowledged by the next request
     mailbox.add("inbox", "bob@example.com", "Slides", "...")
