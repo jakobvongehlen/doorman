@@ -200,6 +200,9 @@ async def serve(engine: Engine) -> None:
         log.warning("cut off by the last stop: sends %s (now 'unknown'), writes %s (now failed), approved "
                     "but not started %s (the worker sends them)", recovered["sends"], recovered["writes"],
                     recovered["approved"])
+    if recovered["changesets"]:
+        log.warning("changesets cut off in the middle of Apply, now closed as partly applied: %s",
+                    recovered["changesets"])
     servers = []
     for app, listen, forwarded in ((create_agent_app(engine), engine.config["agent_listen"],
                                     forwarded_from(engine.config)),

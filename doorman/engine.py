@@ -1073,7 +1073,7 @@ class Engine:
         """At server start: entries a crash cut off. Sends become 'unknown' (never retried); other writes
         become failed, with a Revert button when they changed part of their object. Approved entries that
         were never claimed stay approved: nothing of them went out, and the worker runs them
-        (sends.resume)."""
+        (sends.resume). A changeset cut off in the middle of Apply is closed as partly applied."""
         sends = self.db.all("SELECT id FROM journal WHERE status='sending'")
         for row in sends:
             self.feed.send_result(row["id"], self._mark_unknown(row["id"], "Doorman stopped while sending"))
@@ -1087,7 +1087,7 @@ class Engine:
                 self._fail(row["id"], tool, entry["args"], entry["before"], "Doorman stopped during this action")
         approved = self.db.all("SELECT id FROM journal WHERE status='approved' AND kind='action'")
         return {"sends": [r["id"] for r in sends], "writes": [r["id"] for r in writes],
-                "approved": [r["id"] for r in approved]}
+                "approved": [r["id"] for r in approved], "changesets": self._close_interrupted_changesets()}
 
     def execute_entry(self, entry_id: int, approval_id: int | None = None) -> dict:
         """Run an entry the owner approved (status 'approved'; sends.py calls this from its thread). At most
@@ -1591,41 +1591,92 @@ class Engine:
         return not any(item.get("warnings") for item in preview)
 
     def apply_changeset(self, changeset_id: int, selected: list[int] | None = None) -> dict:
+        """Run a proposed changeset's actions (all, or the `selected` indexes), once. It always ends: an
+        action whose plugin fails is `failed` and the rest go on, and whatever stops the run itself, the
+        changeset is closed with the results so far (never left in `applying`, where nobody could apply or
+        reject it and the agent's wait would never end)."""
         cs = self.changeset(changeset_id)
+        if cs is not None and selected is not None:
+            count = len(cs["actions"])
+            if not isinstance(selected, list) or len(set(selected)) != len(selected) or not all(
+                    type(i) is int and 0 <= i < count for i in selected):
+                raise Denied(f"selected lists which of the {count} actions to apply, by index from 0, each "
+                             f"once", "invalid")
         # claimed atomically, so two taps on Apply can't run its actions twice
         with self.db.tx() as conn:
             claimed = conn.execute("UPDATE changesets SET status='applying' WHERE id=? AND status='proposed'",
                                    (changeset_id,)).rowcount == 1
         if cs is None or not claimed:
             raise Denied("no open changeset with that id", "changeset")
-        session = self.auth.get_session(cs["session_id"])
-        key = self.db.one("SELECT * FROM agent_keys WHERE id=?", (session["key_id"],))
         indexes = selected if selected is not None else list(range(len(cs["actions"])))
-        results, deferred = [], []
-        for index in indexes:
-            action, preview = cs["actions"][index], cs["preview"][index]
-            try:
-                _, _, tool = self.registry.find_tool(action["tool"])
-                now_before = tool.snapshot(action["args"])
-                if canonical(strip_private(now_before)) != canonical(strip_private(preview["before"])):
-                    results.append({"index": index, "status": "conflict", "before": preview["before"],
-                                    "now": now_before})
-                    continue
-                outcome = self.call_tool(session, key, action["tool"], action["args"], task_id=cs["task_id"],
-                                         changeset_id=changeset_id, defer_approval=True)
-            except Denied as denied:
-                outcome = {"status": "denied", "error": denied.reason}
-            outcome["index"] = index
-            results.append(outcome)
-            if outcome.get("status") == "waiting_approval":
-                deferred.append(outcome["entry_id"])
-        approval_id = self.approvals.create(deferred, changeset_id=changeset_id) if deferred else None
-        status = "applied" if len(indexes) == len(cs["actions"]) and all(
-            r["status"] not in ("conflict", "denied", "failed") for r in results) else "partially_applied"
-        self.db.exec("UPDATE changesets SET status=?, result=? WHERE id=?",
-                     (status, dumps({"results": results, "approval_id": approval_id}), changeset_id))
-        self.feed.changeset_decided(changeset_id)
+        results, deferred, approval_id = [], [], None
+        try:
+            session = self.auth.get_session(cs["session_id"])
+            key = self.db.one("SELECT * FROM agent_keys WHERE id=?", (session["key_id"],))
+            for index in indexes:
+                action, preview = cs["actions"][index], cs["preview"][index]
+                try:
+                    _, _, tool = self.registry.find_tool(action["tool"])
+                    now_before = tool.snapshot(action["args"])
+                    if canonical(strip_private(now_before)) != canonical(strip_private(preview["before"])):
+                        results.append({"index": index, "status": "conflict", "before": preview["before"],
+                                        "now": now_before})
+                        continue
+                    outcome = self.call_tool(session, key, action["tool"], action["args"], task_id=cs["task_id"],
+                                             changeset_id=changeset_id, defer_approval=True)
+                except Denied as denied:
+                    outcome = {"status": "denied", "error": denied.reason}
+                except Exception as exc:  # noqa: BLE001 - one plugin's failure is this action's, not the changeset's
+                    log.exception("changeset %s: action %s failed", changeset_id, index)
+                    outcome = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+                outcome["index"] = index
+                results.append(outcome)
+                if outcome.get("status") == "waiting_approval":
+                    deferred.append(outcome["entry_id"])
+            approval_id = self.approvals.create(deferred, changeset_id=changeset_id) if deferred else None
+        finally:
+            done = {r["index"] for r in results}
+            results += [{"index": i, "status": "failed", "error": "Doorman stopped before this action"}
+                        for i in indexes if i not in done]
+            status = "applied" if len(indexes) == len(cs["actions"]) and all(
+                r["status"] not in ("conflict", "denied", "failed") for r in results) else "partially_applied"
+            self.db.exec("UPDATE changesets SET status=?, result=? WHERE id=?",
+                         (status, dumps({"results": results, "approval_id": approval_id}), changeset_id))
+            self.feed.changeset_decided(changeset_id)
         return {"changeset_id": changeset_id, "status": status, "results": results, "approval_id": approval_id}
+
+    def _close_interrupted_changesets(self) -> list[int]:
+        """At server start: changesets a crash left in `applying`. Each is closed as partly applied with what
+        the journal holds of it; an action that never reached the journal is failed, and sends that waited
+        for an approval the run never got to make are put on one, so the owner can still decide them."""
+        closed = []
+        for row in self.db.all("SELECT id FROM changesets WHERE status='applying' ORDER BY id"):
+            cs = self.changeset(row["id"])
+            entries = self.db.all("SELECT id, tool, args, status, error FROM journal WHERE changeset_id=? AND "
+                                  "kind='action' ORDER BY id", (cs["id"],))
+            on_approval = {i for a in self.db.all("SELECT journal_ids FROM approvals WHERE changeset_id=?",
+                                                  (cs["id"],)) for i in loads(a["journal_ids"], [])}
+            results, deferred = [], []
+            for index, action in enumerate(cs["actions"]):
+                # the run made at most one entry per action, in order: the first one left for this tool
+                entry = next((e for e in entries if e["tool"] == action["tool"]), None)
+                if entry is None:
+                    results.append({"index": index, "status": "failed",
+                                    "error": "Doorman stopped before this action"})
+                    continue
+                entries.remove(entry)
+                result = {"index": index, "status": entry["status"], "entry_id": entry["id"]}
+                if entry["error"]:
+                    result["error"] = entry["error"]
+                results.append(result)
+                if entry["status"] == "waiting_approval" and entry["id"] not in on_approval:
+                    deferred.append(entry["id"])
+            approval_id = self.approvals.create(deferred, changeset_id=cs["id"]) if deferred else None
+            self.db.exec("UPDATE changesets SET status='partially_applied', result=? WHERE id=?",
+                         (dumps({"results": results, "approval_id": approval_id, "interrupted": True}), cs["id"]))
+            self.feed.changeset_decided(cs["id"])
+            closed.append(cs["id"])
+        return closed
 
     def reject_changeset(self, changeset_id: int, comment: str = "") -> bool:
         """True if it was open and is rejected now."""
