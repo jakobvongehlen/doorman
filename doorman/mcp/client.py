@@ -30,13 +30,15 @@ from urllib.parse import urlencode, urlparse, urlunparse
 
 import httpx
 
-from doorman.plugin_api import NotSent, PluginError
+from doorman.plugin_api import NotSent, PluginError, ServiceSaidNo
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "doorman", "title": "Doorman", "version": "0.1.0"}
 # JSON-RPC errors a server raises before it runs anything: parse error, invalid request, unknown method.
-# Not invalid params (-32602): SDKs pass on what a tool handler throws, and a handler may throw it halfway.
 BEFORE_RUNNING = {-32700, -32600, -32601}
+# Invalid params: the server's whole answer that the call was wrong (an unknown tool, arguments that don't
+# fit). A failure with its words, so the agent can correct the call, not "may have gone out".
+ANSWERED_NO = {-32602}
 
 
 class AuthRequired(NotSent):
@@ -222,6 +224,8 @@ class McpClient:
             text = str(error.get("message") or "unknown error")
             if code in BEFORE_RUNNING:
                 raise NotSent(f"{text} (MCP error {code})")
+            if code in ANSWERED_NO:
+                raise ServiceSaidNo(f"the MCP server says: {text} (MCP error {code})")
             raise RpcError(code, text)
         return answer.get("result") or {}
 

@@ -217,19 +217,24 @@ def test_removing_the_server_forgets_its_tools_and_token(notion):
 # ---------------------------------------------------------------------- failures of a write
 
 
-def test_an_error_from_inside_the_tool_may_have_done_something(notion, fake):
+def test_a_tools_own_error_answer_is_a_failure_the_agent_can_fix(notion, fake):
+    """`isError` is the tool's whole answer ("parent not found", "page is locked"): the server said it failed.
+    That is `failed`, with the server's words, so the agent can correct the call. It used to be `unknown`
+    ("may have gone out, never resend"), which left the agent unable to retry the commonest MCP failure."""
     fake.fail["create_page"] = "is_error"
     out = approve(notion, Agent(notion).call("notion.create_page", {"title": "x"}))["results"][0]
-    assert out["status"] == "unknown" and "Page is locked" in out["error"]
-    assert notion.attention_list()[0]["kind"] == "send_unknown"
+    assert out["status"] == "failed" and "Page is locked" in out["error"]
+    assert "Notion says" in out["error"]
+    assert not [a for a in notion.attention_list() if a["kind"] == "send_unknown"]
 
 
-def test_errors_before_the_tool_runs_are_plain_failures(notion, fake):
+def test_errors_before_the_tool_runs_are_failures_and_ones_without_an_answer_are_unknown(notion, fake):
     agent = Agent(notion)
     fake.fail["create_page"] = "rpc_bad_request"
     assert approve(notion, agent.call("notion.create_page", {"title": "x"}))["results"][0]["status"] == "failed"
-    fake.fail["create_page"] = "rpc_invalid"  # thrown by the tool's handler, maybe halfway
-    assert approve(notion, agent.call("notion.create_page", {"title": "x"}))["results"][0]["status"] == "unknown"
+    fake.fail["create_page"] = "rpc_invalid"  # the server's answer that the arguments are wrong
+    out = approve(notion, agent.call("notion.create_page", {"title": "x"}))["results"][0]
+    assert out["status"] == "failed" and "Invalid arguments" in out["error"]
     fake.fail["create_page"] = "rpc_internal"
     assert approve(notion, agent.call("notion.create_page", {"title": "x"}))["results"][0]["status"] == "unknown"
     fake.fail["create_page"] = "http_500"
@@ -485,6 +490,70 @@ def test_reverting_back_to_always_allow_needs_a_fresh_passkey(tmp_path, fake):
     # reverting the Always allow itself tightens: no new check
     first = next(e for e in engine.journal.list() if e["summary"] == "Notion: Create a page runs without asking you")
     assert not engine.plugin_setup.revert_loosens(first["id"]) and engine.plugin_setup.revert_loosens(ask_again["entry_id"])
+
+
+def test_owner_api_sets_a_tools_position_in_one_call(tmp_path, fake):
+    """Off, Ask or Auto is one call: Off → Ask on a tool that was on Auto never passes through Auto, so it
+    needs no fresh passkey; whatever ends on Auto does, and a refused call changes nothing."""
+    from soft_authenticator import SoftAuthenticator
+    from test_api import CSRF, OWNER_URL, register
+
+    engine = make_engine(tmp_path, public_url=OWNER_URL)
+    owner = TestClient(create_owner_app(engine), base_url=OWNER_URL)
+    register(engine, owner, SoftAuthenticator("localhost", OWNER_URL))
+    owner.post("/owner/instances", headers=CSRF, json={"name": "notion", "type": "mcp", "config": {"url": URL}})
+
+    def position(tool="create_page"):
+        card = next(p for p in owner.get("/owner/plugins").json()["plugins"] if p["name"] == "notion")
+        row = next(t for t in card["mcp"]["tools"] if t["name"] == tool)
+        return "off" if tool in card["disabled_tools"] else "auto" if row["allowed"] or row["kind"] == "read" else "ask"
+
+    def mode(value, tool="create_page"):
+        return owner.post(f"/owner/mcp/notion/tools/{tool}", headers=CSRF, json={"mode": value})
+
+    assert mode("auto").status_code == 200 and position() == "auto"   # the passkey check is fresh
+    assert mode("off").json()["mode"] == "off" and position() == "off"
+    assert engine.registry.mcp.store.rule("notion", "create_page")["allowed"] is True  # Off keeps what it was
+
+    clock.advance(6 * 60)  # logged in, but the last passkey check is old
+    asked = mode("ask")
+    assert asked.status_code == 200, asked.text
+    assert position() == "ask" and engine.plugin_setup.unasked_sends("notion", engine.registry.state("notion")) == set()
+    # each step is in the journal: the tool back on, and Ask instead of Auto
+    said = [e["summary"] for e in engine.journal.list() if e["id"] in asked.json()["entry_ids"]]
+    assert sorted(said) == ["Notion: Create a page asks you first again", "Plugin notion: create_page on"]
+
+    for start in ("ask", "off"):  # anything → Auto is a loosening: refused whole, nothing changed
+        assert mode(start).status_code == 200 and position() == start
+        refused = mode("auto")
+        assert refused.status_code == 403 and refused.json()["code"] == "reauth", start
+        assert position() == start and engine.registry.mcp.store.rule("notion", "create_page")["allowed"] is False
+
+    # a read is on or off, and neither needs the passkey
+    assert mode("off", "search").status_code == 200 and position("search") == "off"
+    assert mode("auto", "search").status_code == 200 and position("search") == "auto"
+    for body in ({"mode": "ask"}, {"mode": "on"}, {"mode": "auto", "allowed": True}, {"mode": "off", "treat_as": "read"}):
+        bad = owner.post("/owner/mcp/notion/tools/search", headers=CSRF, json=body)
+        assert bad.status_code == 403 and bad.json()["code"] == "invalid", body
+    assert mode("ask", "nothing_like_it").json()["code"] == "unknown_tool"
+
+
+def test_setting_a_tools_position_fails_whole(notion, fake, monkeypatch):
+    """Off → Ask is two stored things (the tool switched on, Ask instead of Auto). If the second can't be
+    written, the first isn't either: the tool never ends up on with Auto still set."""
+    notion.plugin_setup.mcp_tool_rule("notion", "create_page", allowed=True)
+    notion.plugin_setup.mcp_tool_mode("notion", "create_page", "off")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(notion.registry, "set_state", broken)
+        with pytest.raises(RuntimeError):
+            notion.plugin_setup.mcp_tool_mode("notion", "create_page", "ask")
+    assert "create_page" in notion.registry.state("notion")["disabled_tools"]
+    assert notion.registry.mcp.store.rule("notion", "create_page")["allowed"] is True
+    assert notion.plugin_setup.unasked_sends("notion", notion.registry.state("notion")) == set()
 
 
 def test_a_new_server_address_starts_from_nothing(notion, fake):

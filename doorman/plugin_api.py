@@ -76,6 +76,13 @@ class NotSent(PluginError):
     Any other error during a send leaves it "unknown": it may have gone out, so it is never retried."""
 
 
+class ServiceSaidNo(NotSent):
+    """The service gave its whole answer, and the answer is that the action failed (an MCP tool's `isError`
+    result, "invalid arguments"). The send is `failed` with the service's words, not "unknown": there is
+    nothing left to find out, and the agent may correct its call. Unlike a send that broke off without an
+    answer, which may have gone out."""
+
+
 T = TypeVar("T")
 
 

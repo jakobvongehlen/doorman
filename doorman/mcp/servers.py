@@ -34,7 +34,8 @@ import jsonschema
 from doorman import clock
 from doorman.guard import text_hash
 from doorman.sanitize import clean_text
-from doorman.plugin_api import BasePlugin, Denied, ExecResult, NotSent, PluginContext, PluginError, Tool
+from doorman.plugin_api import (BasePlugin, Denied, ExecResult, NotSent, PluginContext, PluginError, ServiceSaidNo,
+                                Tool)
 from doorman.util import dumps, loads
 
 from .client import AuthRequired, McpClient, OAuth, b64url, check_url, pkce
@@ -561,7 +562,8 @@ class McpPlugin(BasePlugin):
     def call(self, name: str, args: dict) -> Any:
         result = self.client().call_tool(name, args)
         if result.get("isError"):
-            raise PluginError(f"{self.title} says: {error_text(result)}")
+            # the tool's own answer that it failed: `failed`, so the agent can correct the call (plugin_api)
+            raise ServiceSaidNo(f"{self.title} says: {error_text(result)}")
         return shape_result(result)
 
     def run_read(self, name: str, params: dict) -> Any:
