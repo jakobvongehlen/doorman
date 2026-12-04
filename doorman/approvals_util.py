@@ -79,11 +79,26 @@ RECIPIENT_KEYS = ("to", "recipient", "recipients", "chat_name", "chat", "phone",
 TITLE_CHARS = 80
 
 
+def chat_name(entry: dict) -> str | None:
+    """The name of the chat a send goes to, when its arguments only carry the chat's id (WhatsApp's JID).
+    The plugin's summary has it from when the agent asked: "WhatsApp to Family (<id>): …". Only a name that
+    stands right before the id's first mention counts, so a message that repeats the id can't pass for one;
+    None for a chat without a name. The id stays what the send goes to: the app shows it next to the name."""
+    chat, summary = (entry.get("args") or {}).get("chat"), entry.get("summary")
+    if not isinstance(chat, str) or not chat or not isinstance(summary, str):
+        return None
+    at = summary.find(chat)
+    if at < 2 or summary[at - 2:at] != " (" or summary[at + len(chat):at + len(chat) + 1] != ")":
+        return None
+    return summary[:at - 2].split(" to ", 1)[-1].strip() or None
+
+
 def _recipients(entry: dict) -> str | None:
-    """Who a send goes to, as the app's card names them: the first recipient field that is set."""
+    """Who a send goes to, as the app's card names them: the first recipient field that is set (a chat by
+    its name, when the summary knows it)."""
     args = entry.get("args") or {}
     for key in RECIPIENT_KEYS:
-        value = args.get(key)
+        value = chat_name(entry) or args.get(key) if key == "chat" else args.get(key)
         if isinstance(value, list) and value:
             return ", ".join(str(v) for v in value)
         if isinstance(value, str) and value:

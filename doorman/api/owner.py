@@ -814,7 +814,16 @@ def create_owner_app(engine: Engine) -> FastAPI:
     def mcp_tool(name: str, tool: str, request: Request, body: dict = Body(...),
                  authorization: str | None = Header(None), x_requested_with: str | None = Header(None)):
         """Letting a tool run without asking, or treating it as a read (or as the server labels it), loosens
-        it: that needs a fresh passkey check. Asking first again and treating it as a write don't."""
+        it: that needs a fresh passkey check. Asking first again and treating it as a write don't.
+
+        {mode: off | ask | auto} is the tool's position in the app, set in one step (plugin_setup.mcp_tool_mode):
+        only a change that ends on Auto needs the fresh check, so Off → Ask never does."""
+        if "mode" in body:
+            owner(request, authorization, x_requested_with)
+            if "allowed" in body or "treat_as" in body:
+                raise Denied("mode goes alone, without allowed or treat_as", "invalid")
+            return engine.plugin_setup.mcp_tool_mode(name, tool, body["mode"],
+                                                     confirm=lambda: fresh(request, authorization, x_requested_with))
         treat_as = body["treat_as"] if "treat_as" in body else "unchanged"
         allowed = body.get("allowed")
         if treat_as not in ("unchanged", "read", "write", None) or not (allowed is None or isinstance(allowed, bool)):

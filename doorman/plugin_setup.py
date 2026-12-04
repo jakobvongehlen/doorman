@@ -248,6 +248,36 @@ class PluginSetup:
             summary=f"{plugin.title}: {label} {' and '.join(words)}")
         return {"entry_id": entry_id, "rule": after}
 
+    def mcp_tool_mode(self, name: str, tool: str, mode: Any, confirm: Callable[[], Any] | None = None) -> dict:
+        """One MCP tool's position, set in one step: off, ask (each call waits for the owner) or auto (it
+        runs without asking; a read is off or auto). The tool's switch and its Always allow are two stored
+        things, and here both change in one transaction: Off → Ask on a tool that was on Auto never has it
+        switched on with Auto still set, and a failure leaves both as they were. Off keeps the rule, so the
+        way back to Auto counts as a loosening, as before.
+
+        `confirm` runs before a change that ends with the tool running without asking where it asked or was
+        off before: the owner API's fresh passkey check, as in switch and for mcp_tool_rule's allowed."""
+        self._mcp_instance(name)
+        store = self.engine.registry.mcp.store
+        if not isinstance(tool, str):
+            raise Denied("tool must be a name", "invalid")
+        short = tool if store.row(name, tool) or not tool.startswith(name + ".") else tool.split(".", 1)[1]
+        store.rule(name, short)  # an unknown tool: Denied
+        read = store.is_read(store.row(name, short))
+        if mode not in (("off", "auto") if read else ("off", "ask", "auto")):
+            raise Denied("a read answers the agent at once: its mode is off or auto" if read
+                         else "mode is off, ask or auto", "invalid")
+        with self.db.tx():
+            unasked = self.sends_unasked(name, short, self.engine.registry.state(name))
+            if mode == "auto" and not read and not unasked and confirm is not None:
+                confirm()
+            entries = []
+            if mode != "off" and not read:
+                entries.append(self.mcp_tool_rule(name, short, allowed=mode == "auto")["entry_id"])
+            entries.append(self.switch(name, tool=short, tool_enabled=mode != "off")["entry_id"])
+        return {"entry_ids": [i for i in entries if i], "mode": mode,
+                "state": self.engine.registry.state(name), "rule": store.rule(name, short)}
+
     # ------------------------------------------------------------------ logins (OAuth, linked devices)
 
     # login: oauth -- a sign-in page, then the owner pastes back the address it ends on (login_finish).

@@ -15,6 +15,7 @@ from croniter import croniter
 
 from . import archive_copy, clock, retention, sanitize, spotlight, structure, upkeep
 from .approvals import Approvals
+from .approvals_util import chat_name
 from .auth import ROLES, Auth
 from .callkeys import CallKeys
 from .db import Database
@@ -1165,6 +1166,9 @@ class Engine:
         if entry is None:
             return None
         view = dict(entry)
+        named = chat_name(entry)  # a chat's name for the heading; the arguments only have its id
+        if named:
+            view["chat_name"] = named
         down = {} if down is None else down
         problem = down.get(entry.get("plugin"))
         tool = self._tool_object(entry) if entry["kind"] in ("action", "revert") and not problem else None

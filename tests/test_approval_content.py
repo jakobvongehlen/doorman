@@ -67,3 +67,49 @@ def test_a_grouped_push_says_how_many_which_task_and_the_stake():
     assert text == ("· Send note “Plan” to anna@uni.example\n· Send note “Plan” to ben@uni.example\n\n"
                     "Open Doorman to read each one in full.")
     assert group_text([send("a" * 200) for _ in range(20)]).endswith("Open Doorman to read each one in full.")
+
+
+def test_a_chat_send_names_the_chat_not_only_its_id():
+    """A WhatsApp send's arguments carry the chat's id (a JID). The plugin's summary has the chat's name
+    right before that id, from when the agent asked: the push title and the card's heading use it. Nothing
+    the agent wrote in the message can pass for it."""
+    from doorman.approvals_util import chat_name, group_title, notice_title
+
+    jid = "120363000@g.us"
+    send = {"tier": "irreversible", "args": {"chat": jid, "text": "20 minutes late"},
+            "summary": f"WhatsApp to Family ({jid}): 20 minutes late"}
+    assert chat_name(send) == "Family" and notice_title([send]) == "Send to Family"
+    assert group_title([send, send], 12) == "2 sends from task 12 to Family"
+    assert chat_name({**send, "summary": f"WhatsApp to Road to Rome ({jid}): hi"}) == "Road to Rome"
+    unnamed = {**send, "summary": f"WhatsApp to {jid}: Mum ({jid}) says hi"}  # a chat without a name
+    assert chat_name(unnamed) is None and notice_title([unnamed]) == f"Send to {jid}"
+    assert chat_name({"args": {"to": "anna@uni.example"}, "summary": "Send mail"}) is None
+    assert chat_name({"args": {"chat": jid}, "summary": None}) is None
+
+
+def test_an_approval_of_a_chat_send_carries_the_chats_name(tmp_path):
+    import httpx
+    from conftest import Agent, make_engine
+
+    engine = make_engine(tmp_path, plugins={"whatsapp": {"enabled": True}})
+    engine.vault.set("whatsapp", "sidecar_token", "tok")
+    engine.registry.instance("whatsapp").transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json=[{"jid": "120363000@g.us", "kind": "group", "name": "Family"}]))
+    sent = Agent(engine).call("whatsapp.send", {"chat": "120363000@g.us", "text": "20 minutes late"})
+    entry = engine.approvals.get(sent["approval_id"])["entries"][0]
+    assert entry["chat_name"] == "Family" and entry["args"]["chat"] == "120363000@g.us"
+
+
+def test_the_journal_names_the_chat_of_a_send_too(tmp_path):
+    import httpx
+    from conftest import Agent, make_engine
+
+    engine = make_engine(tmp_path, plugins={"whatsapp": {"enabled": True}, "notes": {"enabled": True}})
+    engine.vault.set("whatsapp", "sidecar_token", "tok")
+    engine.registry.instance("whatsapp").transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json=[{"jid": "120363000@g.us", "kind": "group", "name": "Family"}]))
+    sent = Agent(engine).call("whatsapp.send", {"chat": "120363000@g.us", "text": "20 minutes late"})
+    view = engine.entry_view(engine.journal.get(sent["entry_id"]))  # what the journal's receipt is drawn from
+    assert view["chat_name"] == "Family"
+    note = Agent(engine).call("notes.create", {"title": "Gym"})
+    assert "chat_name" not in engine.entry_view(engine.journal.get(note["entry_id"]))
