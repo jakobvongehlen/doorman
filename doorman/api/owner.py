@@ -465,10 +465,11 @@ def create_owner_app(engine: Engine) -> FastAPI:
     @app.get("/owner/journal", dependencies=[Depends(owner)])
     def journal(task_id: int | None = None, since: str | None = None, include_denied: bool = False,
                 before: int | None = None, limit: int = 100):
-        entries = engine.journal.list(task_id=task_id, since=since, include_denied=include_denied, limit=limit,
-                                      before=before)
+        entries = engine.journal.list(task_id=task_id, since=since, include_denied=include_denied,
+                                      limit=max(1, min(limit, 500)), before=before)
         tasks = {t["id"]: t for t in engine.tasks.list(limit=500)}
-        return {"entries": [engine.entry_view(e) for e in entries],
+        down: dict = {}  # plugins that can't be asked right now: once for the page (engine.entry_view)
+        return {"entries": [engine.entry_view(e, down) for e in entries],
                 "tasks": {str(k): {"id": v["id"], "text": v["text"], "status": v["status"],
                                    "closed_by_owner": v["closed_by_owner"]} for k, v in tasks.items()}}
 

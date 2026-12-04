@@ -1143,23 +1143,38 @@ class Engine:
         except (Denied, PluginError, KeyError):
             return None
 
-    def entry_view(self, entry: dict | None) -> dict | None:
+    def entry_view(self, entry: dict | None, down: dict | None = None) -> dict | None:
+        """A journal entry as the owner app shows it. A plugin in its own process answers "can this be
+        undone?" from that process; when it can't start, the entry is still shown, with `plugin_problem` and
+        no Revert, instead of failing the whole page. `down` (plugin -> why) is shared by one page's entries,
+        so a plugin that can't start is asked once, not once per entry."""
         if entry is None:
             return None
         view = dict(entry)
-        tool = self._tool_object(entry) if entry["kind"] in ("action", "revert") else None
-        if entry["kind"] == "revert":
+        down = {} if down is None else down
+        problem = down.get(entry.get("plugin"))
+        tool = self._tool_object(entry) if entry["kind"] in ("action", "revert") and not problem else None
+        if entry["kind"] == "revert" and not problem:
             original = self.journal.get(entry["reverts"])
             tool = self._tool_object(original) if original else None
+        try:
+            view["revertable"] = self._revertable(entry, tool)[0]
+        except Exception as exc:  # noqa: BLE001 - the plugin can't be asked: say so on the entry
+            problem = down[entry.get("plugin")] = str(exc)
+            view["revertable"], tool = False, None
+        if problem:
+            view["revertable"], view["plugin_problem"] = False, problem
         try:
             view["diff"] = (tool.render_diff(entry["before"], entry["after"], entry["args"] or {}) if tool
                             else generic_diff(entry["before"], entry["after"]))
         except Exception:  # noqa: BLE001 - a broken renderer must not hide the entry
             view["diff"] = generic_diff(entry["before"], entry["after"])
-        view["revertable"] = self._revertable(entry, tool)[0]
         if entry["kind"] == "action" and entry["tier"] in ("irreversible", "payment") and entry["status"] == "done":
-            view["follow_up"] = (tool.follow_up(entry["args"], entry["result"]) if tool else None) or \
-                "This already left the system and can't be undone."
+            try:
+                follow_up = tool.follow_up(entry["args"], entry["result"]) if tool else None
+            except Exception:  # noqa: BLE001 - as above
+                follow_up = None
+            view["follow_up"] = follow_up or "This already left the system and can't be undone."
         untrusted, known = [], []
         for check in (entry.get("checks") or {}).get("checks", []):
             untrusted.extend(check.get("data", {}).get("untrusted", []))
@@ -1505,17 +1520,24 @@ class Engine:
 
     def revert_scope(self, task_id: int | None = None, since: str | None = None, preview: bool = False) -> dict:
         entries = self._scope_entries(task_id=task_id, since=since)
-        plan, skipped = [], []
+        plan, skipped, down = [], [], {}
         for entry in entries:
             if entry["status"] == "failed" and not (entry.get("result") or {}).get("partial"):
                 continue  # failed without changing anything: nothing to undo
-            tool = self._tool_object(entry)
-            ok, why = self._revertable(entry, tool)
+            known_down = entry["plugin"] in down
+            tool, follow_up = (None if known_down else self._tool_object(entry)), None
+            try:
+                ok, why = (False, down[entry["plugin"]]) if known_down else self._revertable(entry, tool)
+                if not ok and tool:
+                    follow_up = tool.follow_up(entry["args"], entry["result"])
+            except Exception as exc:  # noqa: BLE001 - its plugin can't be asked (entry_view): skipped, with why
+                ok, why = False, str(exc)
+                down[entry["plugin"]] = why
             if ok:
                 plan.append(entry["id"])
             else:
                 skipped.append({"entry_id": entry["id"], "summary": entry["summary"], "reason": why,
-                                "follow_up": tool.follow_up(entry["args"], entry["result"]) if tool else None})
+                                "follow_up": follow_up})
         if preview:
             also = []
             for entry_id in plan:
