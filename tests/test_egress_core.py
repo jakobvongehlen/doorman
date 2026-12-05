@@ -621,6 +621,21 @@ def test_compose_agent_file_cannot_loosen_the_wrapper():
     assert webapp["ports"] == ["127.0.0.1:${HERMES_WEBAPP_PORT:-9120}:9120", "127.0.0.1:3000-3009:3000-3009"]
 
 
+def test_hermes_as_root_gets_its_data_folder_back_after_the_images_start_up_work(tmp_path):
+    """Hermes's stage2 hook gives /opt/data to hermes at every start; a root gateway refuses that folder
+    (unsafe_control_path) and its cron jobs fail. As root the folder goes back to root, as hermes it stays."""
+    environment = _compose_file("compose.hermes.yaml")["services"]["agent"]["environment"]
+    command = environment["AGENT_BOOTSTRAP"].replace("$$", "$").replace("/opt/hermes/docker/stage2-hook.sh", "true")
+    log = tmp_path / "chown.log"
+    (tmp_path / "chown").write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+    (tmp_path / "chown").chmod(0o755)
+    for user, expected in (("", "0:0 /opt/data\n"), ("hermes", None)):
+        log.unlink(missing_ok=True)
+        env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "AGENT_USER": user}
+        subprocess.run(["/bin/sh", "-c", command], env=env, check=True)
+        assert (log.read_text() if log.exists() else None) == expected, user
+
+
 def test_compose_keeps_the_proxys_control_traffic_off_the_agents_network():
     import ipaddress
     compose = _compose()

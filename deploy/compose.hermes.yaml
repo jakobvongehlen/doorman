@@ -40,7 +40,11 @@ services:
       # ownership, the first boot's config, config migrations after an upgrade, the gateway's own API key
       # (its cron jobs need it). The image runs it the same way under an init that isn't its own
       # (/opt/hermes/docker/entrypoint-dispatch.sh).
-      AGENT_BOOTSTRAP: "PATH=/command:/package/admin/s6/command:$$PATH /opt/hermes/docker/stage2-hook.sh"
+      # That work gives /opt/data to the user hermes at every start. Hermes as root (AGENT_USER empty) then
+      # finds its gateway "inaccessible" (unsafe_control_path: the folder must be the gateway user's) and its
+      # cron jobs fail, so the folder itself goes back to root after it. Only the folder: the gateway's socket,
+      # pointer and lock lie directly in it, and the subfolders the hook gave to hermes are root's to read anyway.
+      AGENT_BOOTSTRAP: "PATH=/command:/package/admin/s6/command:$$PATH /opt/hermes/docker/stage2-hook.sh && { [ -n \"$$AGENT_USER\" ] || chown 0:0 /opt/data; }"
       # where it starts, and so where its terminal runs commands: in its volume, not its program folder
       # /opt/hermes (the image's), which an update replaces
       AGENT_WORKDIR: /opt/data/workspace
