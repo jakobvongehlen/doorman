@@ -2603,9 +2603,32 @@ function disclose(summary, content, opts = {}) {
     opts.meta ? h("span", { class: "meta" }, opts.meta) : null, icon("chev", "sm chev")), h("div", { class: "content" }, content));
 }
 
+// "Test credentials": the plugin's own check now, instead of at the next hourly one. When it passes, its
+// problem and its jobs' failures are cleared; a job that still fails shows again at its next run.
+function testBox(p, label) {
+  const result = h("div", { class: "states mt-2", "data-part": "test", hidden: true });
+  const button = h("button", { class: "quiet", type: "button" }, label);
+  button.onclick = () => act(button, () => api("POST", `/owner/plugins/${p.name}/test`), (out) => {
+    result.hidden = false;
+    if (!out.ok) {
+      result.replaceChildren(warnRow([h("span", { class: "warn-title" }, "The test failed"),
+        h("span", { class: "warn-text" }, out.problem)], "danger"));
+    } else if (!out.tested) {
+      result.replaceChildren(h("p", { class: "meta" }, "This plugin has no test of its own: Doorman only sees that its credentials are stored."));
+    } else {
+      const jobs = out.cleared_jobs || [];
+      result.replaceChildren(h("span", { class: "tag ok" }, icon("check", "sm"), "Works"));
+      toast(jobs.length ? `${p.name} works. Cleared the errors of ${jobs.join(", ")}.` : `${p.name} works`);
+    }
+    refreshCard(p.name);
+  });
+  return h("div", { class: "mt-2" }, h("div", { class: "actions" }, button), result);
+}
+
 function settingsBox(p) {
   const creds = credentialRows(p);
-  const parts = [h("h3", { class: "subhead" }, "Credentials"), creds.length ? creds : h("p", { class: "meta" }, "This plugin needs none.")];
+  const parts = [h("h3", { class: "subhead" }, "Credentials"), creds.length ? creds : h("p", { class: "meta" }, "This plugin needs none."),
+    p.enabled ? testBox(p, creds.length ? "Test credentials" : "Test connection") : null];
   const form = configFields(p.config_help, p.config, `config:${p.name}`);
   // an MCP server's tools are allowed one by one instead ("Always allow")
   const noApproval = p.type === "mcp" ? null : localSwitch(p.no_approval, "Run its sends without asking me", "Only while every check passes. File transfers and public links still ask. Journaled, not revertable.", `no_approval:${p.name}`);

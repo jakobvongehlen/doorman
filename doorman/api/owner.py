@@ -749,6 +749,11 @@ def create_owner_app(engine: Engine) -> FastAPI:
     def dismiss_job_error(name: str, job: str):
         return engine.dismiss_job_error(name, job)
 
+    @app.post("/owner/plugins/{name}/test", dependencies=[Depends(owner)])
+    async def test_plugin(name: str):
+        """Test credentials: the plugin's check now; passing clears its problem and its jobs' failures."""
+        return await run_in_threadpool(engine.test_plugin, name)
+
     @app.post("/owner/plugins/{name}")
     def set_plugin(name: str, request: Request, body: dict = Body(...),
                    authorization: str | None = Header(None), x_requested_with: str | None = Header(None)):

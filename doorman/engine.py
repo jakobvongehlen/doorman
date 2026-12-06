@@ -1085,6 +1085,41 @@ class Engine:
         """Every plugin whose check is due, one after the other, in this thread (checks_due, check_plugin)."""
         return {plugin["name"]: self.check_plugin(plugin) for plugin in self.checks_due(force)}
 
+    def test_plugin(self, name: str) -> dict:
+        """The owner's "Test credentials" under Plugins: this plugin's check now, the one the worker runs every
+        plugin_check_minutes (check_plugin). When it passes, what bad credentials leave behind is cleared too:
+        its jobs' failures (on its card and, after an hour, under Needs attention) and their dismissals; a job
+        that still fails shows again at its next run. A plugin with neither a check of its own nor a sign-in
+        can't be tested: `tested` is False and nothing more is cleared."""
+        plugin = next((p for p in self.registry.list() if p["name"] == name), None)
+        if plugin is None:
+            raise Denied(f"no plugin named {name}", "unknown_plugin")
+        if not plugin["enabled"]:
+            raise Denied(f"{name} is switched off: switch it on to test it", "invalid")
+        self._checked[name] = clock.now().timestamp()  # the hourly check counts from this one
+        problem = self.check_plugin(plugin)
+        tested = problem is not None or plugin.get("login") == "oauth" or self._has_own_check(name)
+        cleared = []
+        if problem is None and tested:
+            for job, entry in list(self.jobs.items()):
+                if job.split(".", 1)[0] != name or not entry.get("error"):
+                    continue
+                self.jobs[job] = {**entry, "error": None, "failing_since": None}
+                self.resolve_attention("job", job)
+                self.db.exec("DELETE FROM settings WHERE key=?", (f"job_dismissed:{job}",))
+                cleared.append(job.split(".", 1)[1])
+        return {"name": name, "ok": problem is None, "tested": tested, "problem": problem, "cleared_jobs": cleared}
+
+    def _has_own_check(self, name: str) -> bool:
+        """Whether the plugin implements check() itself: BasePlugin's passes without looking at anything."""
+        from .plugin_api import BasePlugin
+        try:
+            instance = self.registry.instance(name)
+        except Exception:  # noqa: BLE001 - check_plugin has said what's wrong already
+            return False
+        overrides = getattr(instance, "_overrides", None)  # a plugin in its own process (plugin_host)
+        return overrides("check") if callable(overrides) else type(instance).check is not BasePlugin.check
+
     def recover_interrupted(self) -> dict:
         """At server start: entries a crash cut off. Sends become 'unknown' (never retried); other writes
         become failed, with a Revert button when they changed part of their object. Approved entries that

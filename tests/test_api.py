@@ -196,6 +196,18 @@ def test_owner_journal_revert_and_plugin_switch(setup):
     assert denied.status_code == 403 and denied.json()["code"] == "tool_disabled"
 
 
+def test_owner_tests_a_plugins_credentials(setup, monkeypatch):
+    engine, owner, agent, passkey = setup
+    register(engine, owner, passkey)
+    notes = engine.registry.instance("notes")
+    monkeypatch.setattr(type(notes), "check", lambda self: "login refused")
+    out = owner.post("/owner/plugins/notes/test", headers=CSRF).json()
+    assert (out["ok"], out["problem"]) == (False, "login refused")
+    assert owner.post("/owner/plugins/nope/test", headers=CSRF).json()["code"] == "unknown_plugin"
+    monkeypatch.setattr(type(notes), "check", lambda self: None)
+    assert owner.post("/owner/plugins/notes/test", headers=CSRF).json()["ok"] is True
+
+
 def test_agent_tasks_and_reports(setup):
     engine, owner, agent, passkey = setup
     register(engine, owner, passkey)

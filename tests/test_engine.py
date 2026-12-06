@@ -1132,6 +1132,39 @@ def test_plugin_checks_list_and_clear_problems(engine, monkeypatch):
     assert _pushes(engine, "notes isn't working") == 2
 
 
+def test_testing_a_plugin_now_clears_its_problem_and_its_jobs_failures(engine, monkeypatch):
+    """The owner's "Test credentials": the check runs now. Failing keeps the plugin's problem and its jobs'
+    failures and says why; passing clears them, and a job that still fails shows again at its next run."""
+    notes = engine.registry.instance("notes")
+    problem = {"text": "login refused"}
+    monkeypatch.setattr(type(notes), "check", lambda self: problem["text"])
+    engine.job_done("notes", "sync", None, "login refused")
+    clock.advance(2 * 3600)
+    engine.job_done("notes", "sync", None, "login refused")
+    assert engine.test_plugin("notes") == {"name": "notes", "ok": False, "tested": True,
+                                           "problem": "login refused", "cleared_jobs": []}
+    assert {i["kind"] for i in engine.attention_list()} == {"plugin", "job"}
+    problem["text"] = None
+    out = engine.test_plugin("notes")
+    assert out["ok"] and out["tested"] and out["cleared_jobs"] == ["sync"]
+    assert engine.attention_list() == []
+    assert engine.job_status("notes")["sync"]["error"] is None
+    engine.job_done("notes", "sync", None, "server down")
+    assert engine.job_status("notes")["sync"]["error"] == "server down"
+
+
+def test_a_plugin_without_a_check_of_its_own_cant_be_tested(engine, monkeypatch):
+    from doorman.plugin_api import BasePlugin
+    notes = engine.registry.instance("notes")
+    monkeypatch.setattr(type(notes), "check", BasePlugin.check)
+    engine.job_done("notes", "sync", None, "login refused")
+    assert engine.test_plugin("notes") == {"name": "notes", "ok": True, "tested": False, "problem": None,
+                                           "cleared_jobs": []}
+    assert engine.job_status("notes")["sync"]["error"] == "login refused"
+    with pytest.raises(Denied):
+        engine.test_plugin("nope")
+
+
 def test_plugin_checks_run_hourly_from_the_worker(engine, monkeypatch):
     calls = []
     notes = engine.registry.instance("notes")
