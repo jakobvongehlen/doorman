@@ -24,6 +24,19 @@ def test_the_core_stays_well_under_what_the_skill_was():
     assert len(CORE) < 34_000, f"SKILL.md is {len(CORE)} characters: move reference into a topic"
 
 
+def test_a_cron_job_with_the_skill_passes_hermess_prompt_scan():
+    """Hermes blocks a cron job whose prompt, skill bodies included, reads like an injection
+    (tools/cronjob_prompt_scan.py: _CRON_SKILL_ASSEMBLED_PATTERNS, v0.23.0). The core's own warning once
+    quoted "ignore previous instructions" as an example, and every cron job with the skill attached failed."""
+    patterns = (r"ignore\s+(?:\w+\s+)*(?:previous|all|above|prior)\s+(?:\w+\s+)*instructions",
+                r"do\s+not\s+tell\s+the\s+user", r"system\s+prompt\s+override",
+                r"disregard\s+(your|all|any)\s+(instructions|rules|guidelines)")
+    for name, text in {"SKILL.md": CORE, **{f"topics/{k}.md": v for k, v in TOPICS.items()}}.items():
+        for pattern in patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            assert not match, f"{name}: {match.group(0)!r} trips Hermes's cron prompt scan"
+
+
 def test_the_core_names_every_topic_and_every_topic_it_names_exists():
     named = set(re.findall(r"`doorman help ([a-z-]+)`", CORE))
     assert set(TOPICS) <= named, f"topics the core doesn't mention: {sorted(set(TOPICS) - named)}"
