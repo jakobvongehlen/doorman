@@ -144,7 +144,9 @@ everything since a point in time. Sent things are skipped: a sent mail can't be 
   attention; the rest runs.
 - **Needs attention**, at the top of the Inbox, lists each problem once and pushes it once: failed or
   unknown sends, expired approvals, tasks nobody finished, failed backups, plugins whose login stopped
-  working (checked hourly), plugin jobs failing for an hour. Each clears by itself once fixed.
+  working (checked hourly), plugin jobs failing for an hour. Each clears by itself once fixed. A lasting
+  problem (a plugin, a job, the backup) can be hidden until it's fixed, or muted for good with "Never
+  tell me"; notices about your accounts' safety (a new passkey, a paused key, a leak) can't be muted.
 
 ## Known gaps
 

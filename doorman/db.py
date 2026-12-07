@@ -338,6 +338,16 @@ def _v11(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO settings(key, value) VALUES('guard_enabled', '1') ON CONFLICT(key) DO NOTHING")
 
 
+def _v12(conn: sqlite3.Connection) -> None:
+    # a job failure the owner dismissed was kept as job_dismissed:<plugin>.<job>; hiding a problem until it's
+    # fixed now covers every lasting problem, by group (engine.attention_group: a plugin's are one)
+    for row in conn.execute("SELECT key, value FROM settings WHERE key LIKE 'job\\_dismissed:%' ESCAPE '\\'").fetchall():
+        plugin = row["key"].split(":", 1)[1].split(".", 1)[0]
+        conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
+                     (f"attention_quiet:plugin:{plugin}", row["value"]))
+        conn.execute("DELETE FROM settings WHERE key=?", (row["key"],))
+
+
 # Schema versions, in order: MIGRATIONS[n] brings a database from version n to n + 1 (PRAGMA user_version).
 # Append to the end; never change or reorder an entry that shipped. SCHEMA above runs first on every start,
 # so a new table can simply go there (CREATE TABLE IF NOT EXISTS). A change to an existing table (a column,
@@ -355,6 +365,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _v9,  # the guard's held-back items from before it left links' random pieces out are scanned again
     _v10,  # network watch: the leak check tells and lets through, unless the owner chose blocking in the app
     _v11,  # the injection guard became opt-in: an install that had it on keeps it on
+    _v12,  # a dismissed job failure becomes a hidden problem of its plugin
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

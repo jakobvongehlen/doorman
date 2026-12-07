@@ -98,7 +98,7 @@ def run_backup(engine, dest: str | Path | None = None, keep: int | None = None,
                          url=status_url)
         return state
     engine.db.set_setting("last_backup", clock.iso())
-    for item in engine.attention_list():
+    for item in engine.attention_open():
         if item["kind"] == "backup_failed":
             engine.resolve_attention("backup_failed", item["ref"])
     state.update(ok=True, path=str(path))

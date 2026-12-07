@@ -1479,10 +1479,20 @@ screens.changesets = async (id) => {
 
 // ------------------------------------------------ inbox
 
+// A lasting problem (a plugin that can't log in, a job, the backup) can be hidden until it's fixed: it doesn't
+// come back while it lasts, but a new one after it was fixed does. Or muted for good ("Never tell me"),
+// with all of the same kind (all of the backup's, all of one plugin's); Status lists what's muted, to undo.
 function attentionCard(item) {
   let card = null;
-  const done = h("button", { class: "quiet", type: "button" }, item.kind === "plugin" ? "Hide until it breaks again" : "Done");
+  const done = h("button", { class: "quiet", type: "button" }, item.lasting ? "Hide until it works again" : "Done");
   done.onclick = () => act(done, () => api("POST", `/owner/attention/${item.id}/dismiss`), () => dismiss(card, "done"));
+  const never = item.lasting ? h("button", { class: "quiet", type: "button" }, "Never tell me") : null;
+  if (never) never.onclick = async () => {
+    const what = item.kind.startsWith("backup_") ? "backup problems" : ["plugin", "job", "archive_copy"].includes(item.kind)
+      ? `problems with ${item.kind === "job" ? item.ref.split(".")[0] : item.ref}` : "this problem";
+    if (await confirmSheet(`Never tell you about ${what}?`, "They won't be in your inbox or pushed to your phone again, also when they come back. Status still shows them, and you can undo it there.", "Never tell me"))
+      act(never, () => api("POST", `/owner/attention/${item.id}/mute`), () => { dismiss(card, "done"); toast("Muted. Undo it under Status"); });
+  };
   const open = item.url ? h("a", { class: "button quiet", href: item.url.replace(/^.*\/app\//, "./") }, "Open") : null;
   // the same message several times (a backup failing night after night) comes as one card with its count
   const times = item.count > 1 ? h("span", { class: "times", title: `${item.count} times` }, `×${item.count}`) : null;
@@ -1491,7 +1501,7 @@ function attentionCard(item) {
     h("div", { class: "grow" }, h("h3", { class: "title" }, item.title, times),
       item.detail ? h("p", { class: "detail" }, item.detail) : null,
       h("p", { class: "meta mt-1" }, seen),
-      h("div", { class: "actions" }, open, done)));
+      h("div", { class: "actions" }, open, done, never)));
   return card;
 }
 
@@ -3009,7 +3019,7 @@ function readOnlySwitch(p) {
 }
 
 // background jobs (a mailbox's archive): one line each, from the last run. A failure can be dismissed:
-// it stays hidden (and out of Needs attention) until the job works again.
+// it stays hidden (and out of Needs attention), with the plugin's other problems, until they're fixed.
 function jobLines(p) {
   const lines = Object.entries(p.job_status || {}).map(([name, j]) => {
     const text = j.status && j.status.summary ? j.status.summary : `${name}: not run yet`;
@@ -3363,7 +3373,7 @@ screens.status = async () => {
   const s = await api("GET", "/owner/status");
   const w = s.week;
   const head_ = statusHeadline(s);
-  const summary = `${head_.text}.${head_.paused ? " Resume under More." : ""}${head_.problems ? " Each problem is in your inbox too, until it's fixed." : ""}`;
+  const summary = `${head_.text}.${head_.paused ? " Resume under More." : ""}${head_.problems ? " Each problem is in your inbox too, until it's fixed, unless you hid or muted it." : ""}`;
 
   const doorman = section("Doorman", h("div", { class: "list" },
     stateRow("Worker", s.worker.seconds_ago == null ? "Starting" : `Looked for work ${Math.round(s.worker.seconds_ago)} s ago`,
@@ -3401,7 +3411,15 @@ screens.status = async () => {
       .map(([label, n]) => h("div", {}, h("dt", {}, label), h("dd", { class: "num" }, String(n))))),
     { note: "Many denials or refusals mean the agent keeps asking for things you don't want. Many reader records for you mean it struggles with your mail." });
 
-  return [topbar("Status", "#/more"), head("Status", summary), doorman, agents, plugins, week];
+  const muted = (s.muted || []).length ? section("Muted notifications", h("div", { class: "list" }, s.muted.map((m) => {
+    const again = h("button", { class: "quiet plain", type: "button", "aria-label": `Tell me again: ${m.title}` }, "Tell me again");
+    again.onclick = () => act(again, () => api("DELETE", `/owner/attention/muted/${encodeURIComponent(m.group)}`),
+      () => { toast(m.now ? "Back in your inbox" : "You'll be told again"); route(); });
+    return h("div", { class: "row-item" }, h("div", { class: "grow" }, h("div", { class: "primary-text" }, m.title),
+      h("div", { class: "secondary-text" }, `Muted ${when(m.created)}${m.now ? " · happening now" : ""}`)), again);
+  })), { note: "Never in your inbox or pushed to your phone. The rows above still show them." }) : null;
+
+  return [topbar("Status", "#/more"), head("Status", summary), doorman, agents, plugins, muted, week];
 };
 
 // ------------------------------------------------ more: trust list, routines and triggers

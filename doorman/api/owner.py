@@ -389,9 +389,23 @@ def create_owner_app(engine: Engine) -> FastAPI:
 
     @app.post("/owner/attention/{item_id}/dismiss", dependencies=[Depends(owner)])
     def dismiss_attention(item_id: int):
+        """Done; for a lasting problem (`lasting` in the inbox), hidden until it's fixed."""
         if not engine.dismiss_attention(item_id):
             raise Denied("nothing open with that id", "not_found")
         return {"ok": True}
+
+    @app.post("/owner/attention/{item_id}/mute", dependencies=[Depends(owner)])
+    def mute_attention(item_id: int):
+        """Never tell me: this problem and its group (all of the backup's, all of one plugin's), for good."""
+        return engine.mute_attention(item_id)
+
+    @app.get("/owner/attention/muted", dependencies=[Depends(owner)])
+    def muted_attention():
+        return {"muted": engine.muted_attention()}
+
+    @app.delete("/owner/attention/muted/{group:path}", dependencies=[Depends(owner)])
+    def unmute_attention(group: str):
+        return engine.unmute_attention(group)
 
     @app.post("/owner/plugins/check", dependencies=[Depends(owner)])
     async def check_plugins():

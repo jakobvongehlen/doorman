@@ -497,6 +497,15 @@ def test_inbox_lists_needs_attention_and_dismiss(tap):
     assert owner.post(f"/owner/attention/{items[0]['id']}/dismiss", headers=CSRF).status_code == 200
     assert owner.get("/owner/inbox").json()["attention"] == []
     assert owner.post(f"/owner/attention/{items[0]['id']}/dismiss", headers=CSRF).json()["code"] == "not_found"
+    # never tell me: muted, listed on the status page, and unmuted from there
+    engine.resolve_attention("plugin", "mail")
+    engine.attention("plugin", "mail", "mail isn't working", "IMAP login failed")
+    [item] = owner.get("/owner/inbox").json()["attention"]
+    assert owner.post(f"/owner/attention/{item['id']}/mute", headers=CSRF).json() == {"ok": True, "group": "plugin:mail"}
+    assert owner.get("/owner/inbox").json()["attention"] == []
+    assert [m["title"] for m in owner.get("/owner/attention/muted").json()["muted"]] == ["Problems with mail"]
+    assert owner.delete("/owner/attention/muted/plugin:mail", headers=CSRF).json() == {"ok": True}
+    assert [i["title"] for i in owner.get("/owner/inbox").json()["attention"]] == ["mail isn't working"]
 
 
 def test_plugins_tab_lists_types_not_set_up(tap):
@@ -931,4 +940,6 @@ def test_the_same_message_several_times_is_one_inbox_entry_with_its_count(tap):
     assert backup["first"] <= backup["created"]
     assert owner.post(f"/owner/attention/{backup['id']}/dismiss", headers=CSRF).status_code == 200
     assert [i["kind"] for i in owner.get("/owner/inbox").json()["attention"]] == ["send_failed"] * 2
-    assert all(i["resolved"] for i in engine.db.all("SELECT resolved FROM attention WHERE kind='backup_failed'"))
+    # hidden until a backup works: still open for the status page
+    assert not any(i["resolved"] for i in engine.db.all("SELECT resolved FROM attention WHERE kind='backup_failed'"))
+    assert engine.db.get_setting("attention_quiet:backup")

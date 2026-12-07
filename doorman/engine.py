@@ -941,7 +941,8 @@ class Engine:
     def attention(self, kind: str, ref: Any, title: str, detail: str = "", url: str | None = None,
                   priority: int = 3, tag: str | None = None, exclude: int | None = None,
                   ask: dict | None = None) -> bool:
-        """Something the owner should look at. Each (kind, ref) is listed and pushed once; True if new.
+        """Something the owner should look at. Each (kind, ref) is listed and pushed once; True if new. One the
+        owner hid until fixed or muted (attention_group) is kept for the status page, but not listed or pushed.
         `tag`: the push replaces the phone's notification with that tag (a send's failure: its approval's).
         `exclude`: a push subscription left out (a new device isn't told about itself).
         `ask`: the push's two buttons (push_ask)."""
@@ -956,6 +957,8 @@ class Engine:
             else:
                 conn.execute("INSERT INTO attention(kind, ref, title, detail, url, created) VALUES(?,?,?,?,?,?)",
                              (kind, str(ref), title, detail[:1000], url, clock.iso()))
+        if attention_group(kind, ref) in self._silenced():
+            return False  # kept for the status page; the owner hid it until fixed, or muted it
         self.notifier.push(title, detail[:500], url=url or f"{self.public_url}/app/#/inbox", priority=priority,
                            extra={k: v for k, v in (("tag", tag), ("ask", ask)) if v} or None, exclude=exclude)
         return True
@@ -986,34 +989,61 @@ class Engine:
         self.attention("mcp_tools", instance, head, " ".join(parts), url=f"{self.public_url}/app/#/plugins")
 
     def resolve_attention(self, kind: str | None = None, ref: Any = None, item_id: int | None = None) -> bool:
+        """`kind` and `ref`: what was wrong isn't any more, so its entry goes, and once nothing of its group is
+        left (attention_group), a "Hide until it works again" on it ends too. `item_id`: the owner's Done in
+        the inbox. A lasting problem (a plugin that can't log in, a job, the backup) is then hidden, not gone:
+        it stays open for the status page, and Doorman doesn't list or push it again until it was fixed."""
         if item_id is not None:
-            sql, params = "UPDATE attention SET resolved=? WHERE id=? AND resolved IS NULL", (clock.iso(), item_id)
-        else:
-            sql, params = ("UPDATE attention SET resolved=? WHERE kind=? AND ref=? AND resolved IS NULL",
-                           (clock.iso(), kind, str(ref)))
+            row = self.db.one("SELECT kind, ref FROM attention WHERE id=? AND resolved IS NULL", (item_id,))
+            if row is None:
+                return False
+            group = attention_group(row["kind"], row["ref"])
+            if group is not None:
+                if self.db.get_setting(f"{QUIET}{group}") is not None:
+                    return False
+                self.db.set_setting(f"{QUIET}{group}", clock.iso())
+                return True
+            with self.db.tx() as conn:
+                return conn.execute("UPDATE attention SET resolved=? WHERE id=? AND resolved IS NULL",
+                                    (clock.iso(), item_id)).rowcount == 1
         with self.db.tx() as conn:
-            if item_id is not None:  # dismissed in the inbox: a failing job stays quiet until it works again
-                row = conn.execute("SELECT kind, ref FROM attention WHERE id=? AND resolved IS NULL", (item_id,)).fetchone()
-                if row and row["kind"] == "job":
-                    conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                                 (f"job_dismissed:{row['ref']}", clock.iso()))
-            return conn.execute(sql, params).rowcount == 1
+            done = conn.execute("UPDATE attention SET resolved=? WHERE kind=? AND ref=? AND resolved IS NULL",
+                                (clock.iso(), kind, str(ref))).rowcount == 1
+        group = attention_group(kind, ref)
+        if group is not None and self.db.get_setting(f"{QUIET}{group}") is not None and not any(
+                attention_group(r["kind"], r["ref"]) == group for r in self.attention_open()):
+            self.db.exec("DELETE FROM settings WHERE key=?", (f"{QUIET}{group}",))
+        return done
+
+    def attention_open(self) -> list[dict]:
+        """Every entry still open, hidden and muted ones included: the status page says what's wrong."""
+        return self.db.all("SELECT * FROM attention WHERE resolved IS NULL ORDER BY id DESC")
+
+    def _silenced(self) -> set[str]:
+        """The groups the owner hid until fixed, or muted."""
+        return {r["key"].split(":", 1)[1] for r in self.db.all(
+            "SELECT key FROM settings WHERE key LIKE 'attention\\_quiet:%' ESCAPE '\\' "
+            "OR key LIKE 'attention\\_muted:%' ESCAPE '\\'")}
 
     def attention_list(self) -> list[dict]:
-        return self.db.all("SELECT * FROM attention WHERE resolved IS NULL ORDER BY id DESC")
+        """What Needs attention lists: the open entries, without those the owner hid or muted."""
+        silenced = self._silenced()
+        return [row for row in self.attention_open() if attention_group(row["kind"], row["ref"]) not in silenced]
 
     def attention_stacked(self) -> list[dict]:
         """Needs attention as the inbox lists it: open entries that say the same thing are one, the newest with
         `count`, `first` (when the oldest came) and `ids`. A backup that failed six nights running is one entry
         per night (its ref is the date): six cards, one message. The same thing: kind, title, link and the
         detail with its numbers left out, so dates and sizes in an error don't split a stack, while two failed
-        sends (each detail names its own) or two held-back items (each its own link) stay apart."""
+        sends (each detail names its own) or two held-back items (each its own link) stay apart. `lasting`:
+        it can be hidden until fixed, or muted (attention_group)."""
         stacks: dict[tuple, dict] = {}
         for row in self.attention_list():  # newest first: the stack shows its newest
             key = (row["kind"], row["title"], row["url"], re.sub(r"\d+", "#", row["detail"] or ""))
             stack = stacks.get(key)
             if stack is None:
-                stacks[key] = {**row, "count": 1, "ids": [row["id"]], "first": row["created"]}
+                stacks[key] = {**row, "count": 1, "ids": [row["id"]], "first": row["created"],
+                               "lasting": attention_group(row["kind"], row["ref"]) is not None}
             else:
                 stack["count"] += 1
                 stack["ids"].append(row["id"])
@@ -1025,6 +1055,39 @@ class Engine:
         ids = next((s["ids"] for s in self.attention_stacked() if item_id in s["ids"]), [item_id])
         return sum(self.resolve_attention(item_id=i) for i in ids) > 0
 
+    def mute_attention(self, item_id: int) -> dict:
+        """"Never tell me": this kind of problem (attention_group: a plugin's, the backup's...) is no longer
+        listed or pushed, now or when it comes back. The status page still shows it, and the owner can undo it
+        there (unmute_attention)."""
+        row = self.db.one("SELECT kind, ref, title FROM attention WHERE id=? AND resolved IS NULL", (item_id,))
+        if row is None:
+            raise Denied("no such entry", "not_found")
+        group = attention_group(row["kind"], row["ref"])
+        if group is None:
+            raise Denied("this kind of notice can't be muted: it's about your accounts' safety", "invalid")
+        self.db.set_setting(f"{MUTED}{group}", dumps({"title": mute_title(group, row["title"]),
+                                                      "created": clock.iso()}))
+        self.db.exec("DELETE FROM settings WHERE key=?", (f"{QUIET}{group}",))
+        return {"ok": True, "group": group}
+
+    def muted_attention(self) -> list[dict]:
+        """The groups the owner muted, newest first, each with what it's about and whether it's wrong now."""
+        open_groups = {attention_group(r["kind"], r["ref"]) for r in self.attention_open()}
+        out = []
+        for row in self.db.all("SELECT key, value FROM settings WHERE key LIKE 'attention\\_muted:%' ESCAPE '\\'"):
+            group = row["key"].split(":", 1)[1]
+            value = loads(row["value"], {}) or {}
+            out.append({"group": group, "title": value.get("title") or group, "created": value.get("created"),
+                        "now": group in open_groups})
+        return sorted(out, key=lambda m: m["created"] or "", reverse=True)
+
+    def unmute_attention(self, group: str) -> dict:
+        """"Tell me again": what is wrong now of that group shows in the inbox again (no new push)."""
+        if self.db.get_setting(f"{MUTED}{group}") is None:
+            raise Denied("that isn't muted", "not_found")
+        self.db.exec("DELETE FROM settings WHERE key=?", (f"{MUTED}{group}",))
+        return {"ok": True}
+
     def _list_broken_plugins(self) -> None:
         """Plugin folders whose manifest can't work were left out when Doorman started (registry.discover):
         each under Needs attention, gone again once a restart loads it."""
@@ -1033,7 +1096,7 @@ class Engine:
                            f"{path}/manifest.yaml: {problem}. Fix it and restart Doorman; "
                            f"doorman-admin plugin check {path} lists every problem.",
                            url=f"{self.public_url}/app/#/plugins")
-        for item in self.attention_list():
+        for item in self.attention_open():
             if item["kind"] == "plugin_broken" and item["ref"] not in self.registry.broken:
                 self.resolve_attention("plugin_broken", item["ref"])
 
@@ -1088,7 +1151,7 @@ class Engine:
     def test_plugin(self, name: str) -> dict:
         """The owner's "Test credentials" under Plugins: this plugin's check now, the one the worker runs every
         plugin_check_minutes (check_plugin). When it passes, what bad credentials leave behind is cleared too:
-        its jobs' failures (on its card and, after an hour, under Needs attention) and their dismissals; a job
+        its jobs' failures (on its card and, after an hour, under Needs attention) and a hide on them; a job
         that still fails shows again at its next run. A plugin with neither a check of its own nor a sign-in
         can't be tested: `tested` is False and nothing more is cleared."""
         plugin = next((p for p in self.registry.list() if p["name"] == name), None)
@@ -1106,7 +1169,6 @@ class Engine:
                     continue
                 self.jobs[job] = {**entry, "error": None, "failing_since": None}
                 self.resolve_attention("job", job)
-                self.db.exec("DELETE FROM settings WHERE key=?", (f"job_dismissed:{job}",))
                 cleared.append(job.split(".", 1)[1])
         return {"name": name, "ok": problem is None, "tested": tested, "problem": problem, "cleared_jobs": cleared}
 
@@ -2249,7 +2311,7 @@ class Engine:
     def status(self) -> dict:
         """Is everything working? One row per part, for the status page."""
         ok, health = self.health()
-        problems = {(a["kind"], a["ref"]): a for a in self.attention_list()}
+        problems = {(a["kind"], a["ref"]): a for a in self.attention_open()}
         keys = []
         for key in self.auth.list_keys():
             if key["revoked"]:
@@ -2280,6 +2342,7 @@ class Engine:
             "keys": keys,
             "plugins": plugins,
             "attention": len(problems),
+            "muted": self.muted_attention(),  # problems the owner asked never to hear about (mute_attention)
             "week": self.week(),
         }
 
@@ -2292,23 +2355,19 @@ class Engine:
                  "status": status if status is not None else before.get("status"),
                  "failing_since": (before.get("failing_since") or clock.iso()) if error else None}
         self.jobs[name] = entry
-        dismissed = self.db.get_setting(f"job_dismissed:{name}") is not None
-        if error and not dismissed and clock.now() - clock.parse(entry["failing_since"]) > timedelta(hours=1):
+        if error and clock.now() - clock.parse(entry["failing_since"]) > timedelta(hours=1):
             self.attention("job", name, f"{name} keeps failing", error)
-        elif not error:
-            if before.get("failing_since"):
-                self.resolve_attention("job", name)
-            if dismissed:  # it works again, so the next failure shows
-                self.db.exec("DELETE FROM settings WHERE key=?", (f"job_dismissed:{name}",))
+        elif not error:  # works (again): its entry goes, and a hide on it ends once its plugin is fine
+            self.resolve_attention("job", name)
 
     def dismiss_job_error(self, instance: str, job: str) -> dict:
-        """The owner has seen a job's failure: hide it (and its Needs attention item) until the job works
-        again. Kept in the database, so a restart doesn't bring it back."""
+        """The owner has seen a job's failure on its plugin's card: hidden, with the rest of the plugin's
+        problems, until they're fixed (resolve_attention). Kept in the database, so a restart doesn't bring
+        it back."""
         name = f"{instance}.{job}"
         if not (self.jobs.get(name) or {}).get("error"):
             raise Denied("that job isn't failing", "not_found")
-        self.db.set_setting(f"job_dismissed:{name}", clock.iso())
-        self.resolve_attention("job", name)
+        self.db.set_setting(f"{QUIET}{attention_group('job', name)}", clock.iso())
         return {"ok": True}
 
     def copy_to_archive(self, instance: str, after: str) -> dict | None:
@@ -2328,8 +2387,8 @@ class Engine:
         return out
 
     def job_status(self, instance: str) -> dict:
-        return {name.split(".", 1)[1]: {**entry, "dismissed": bool(entry.get("error"))
-                                        and self.db.get_setting(f"job_dismissed:{name}") is not None}
+        silenced = attention_group("job", f"{instance}.x") in self._silenced()
+        return {name.split(".", 1)[1]: {**entry, "dismissed": bool(entry.get("error")) and silenced}
                 for name, entry in self.jobs.items() if name.split(".", 1)[0] == instance}
 
     def prune_reads(self) -> None:
@@ -2393,6 +2452,37 @@ class Engine:
 
 
 
+
+
+# Needs attention: the kinds that report a problem lasting until something changes (a plugin that can't log
+# in, a job, the backup, a silent reader). The owner can hide one until it's fixed, or mute it for good;
+# a notice about the accounts' safety (a passkey added, a key paused, a leak) can only be marked done.
+LASTING = {"plugin", "job", "plugin_broken", "archive_copy", "backup_failed", "backup_old", "backup_copy",
+           "backup_schedule", "reader_silent", "tasks_waiting"}
+QUIET, MUTED = "attention_quiet:", "attention_muted:"  # settings keys, followed by the group
+
+
+def attention_group(kind: str, ref: Any) -> str | None:
+    """What one hide or mute covers: everything about the backup, everything about one plugin (its login
+    check, its jobs, its copies into the archive), or else the one entry. None for a kind that can't be."""
+    if kind not in LASTING:
+        return None
+    if kind.startswith("backup_"):
+        return "backup"
+    if kind in ("plugin", "archive_copy"):
+        return f"plugin:{ref}"
+    if kind == "job":
+        return f"plugin:{str(ref).split('.', 1)[0]}"
+    return f"{kind}:{ref}"
+
+
+def mute_title(group: str, title: str) -> str:
+    """How the list of muted notices names one."""
+    if group == "backup":
+        return "Backup problems"
+    if group.startswith("plugin:"):
+        return f"Problems with {group.split(':', 1)[1]}"
+    return title
 
 
 EVENT_KEYS = {"id", "ts", "plugin", "type", "ref"}  # the feed's own fields; a plugin's event can't set them

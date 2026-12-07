@@ -176,6 +176,12 @@ backup:
   also lists silence: no backup for 36 hours (`backup_warn_days`, 7, when you run backups yourself), a
   reader with no round for `reader_silent_minutes` (60), tasks nobody picked up for
   `task_wait_warn_minutes` (60). Set any of them to 0 to turn it off.
+- **Hide or mute a problem:** on a lasting problem (a plugin's login, its jobs, the backup, a silent
+  reader, waiting tasks), "Hide until it works again" keeps it out of the inbox and off your phone
+  while it lasts; once it was fixed, the next failure is told again. "Never tell me" mutes it for good,
+  with everything of the same kind: all of the backup's problems, or all of one plugin's. Status still
+  shows muted problems, and lists them under Muted notifications with "Tell me again". Safety notices
+  (a new passkey or device, a paused key, a leak, a failed send) can only be marked done.
 - **`GET /health`** on either port answers 200 while the database works and the worker is ticking. The
   compose healthcheck uses it.
 - **When Doorman is down** it can't tell you so. Point `health.ping_url` at a dead-man check
