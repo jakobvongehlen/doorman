@@ -77,6 +77,15 @@ CREATE TABLE IF NOT EXISTS owner_questions (
     status TEXT, created TEXT, expires TEXT, answered TEXT, answer TEXT);
 CREATE INDEX IF NOT EXISTS owner_questions_status ON owner_questions(status);
 
+-- rulings (rulings.py): what the owner decided about an item, so agents stop raising it. kind muted,
+-- delegated or done; status proposed, active, review, reopened, ended or declined; match {senders, refs,
+-- words} and reopen {words, attachment} JSON; review the date the owner is asked again (YYYY-MM-DD or NULL)
+CREATE TABLE IF NOT EXISTS rulings (
+    id INTEGER PRIMARY KEY, kind TEXT, subject TEXT, note TEXT, match TEXT, reopen_if TEXT, reopen TEXT,
+    review TEXT, status TEXT, origin TEXT, key_id INTEGER, said TEXT, reason TEXT, created TEXT, decided TEXT,
+    updated TEXT);
+CREATE INDEX IF NOT EXISTS rulings_status ON rulings(status);
+
 CREATE TABLE IF NOT EXISTS routines (
     id INTEGER PRIMARY KEY, name TEXT, cron TEXT, task_text TEXT, plugin_allowlist TEXT,
     read_only INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, last_run TEXT);

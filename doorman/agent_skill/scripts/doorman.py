@@ -340,6 +340,9 @@ def flags(row: dict) -> str:
             out.append(flag.replace("_", " "))
     if row.get("meaning_score") is not None:  # how far it stands out by meaning: 3.75 and up clearly
         out.append(f"meaning {row['meaning_score']}")
+    ruling = row.get("ruling")
+    if isinstance(ruling, dict):  # the owner decided about it (doorman rulings): reopened means raise it
+        out.append(f"ruling#{ruling.get('id')} {'REOPENED' if ruling.get('status') == 'reopened' else ruling.get('kind')}")
     return " ".join(out)
 
 
@@ -796,6 +799,31 @@ def main(argv=None) -> None:
     egress.add_argument("--wait", type=int, default=0, help="request: wait up to N seconds for the owner (exit 0 "
                                                             "allowed, 3 denied or expired, 10 still open)")
     egress.add_argument("--limit", type=int, default=20, help="blocked: at most this many, newest first")
+    rulings = sub.add_parser("rulings", parents=[output], help="what the owner decided about items you'd raise "
+                                                               "again (muted, delegated, done); add one from "
+                                                               "their word, reopen or end one")
+    rulings.add_argument("action", nargs="?", choices=["list", "add", "reopen", "end"], default="list")
+    rulings.add_argument("subject_or_id", nargs="?", help="add: what it's about, in a few words; reopen, end: "
+                                                          "the ruling's id")
+    rulings.add_argument("--all", action="store_true", help="list: ended and declined ones too")
+    rulings.add_argument("--kind", choices=["muted", "delegated", "done"], help="add: muted (not worth "
+                         "raising), delegated (someone else has it), done (settled)")
+    rulings.add_argument("--said", help="add: the owner's words it comes from (they see them when they confirm)")
+    rulings.add_argument("--sender", action="append", dest="senders", help="add: matches items from this "
+                         "sender (an address, a name or a domain); repeat for more")
+    rulings.add_argument("--ref", action="append", dest="refs", help="add: matches this item (mail:<id>) or a "
+                         "ref's start ending in * (whatsapp:<chat>/*)")
+    rulings.add_argument("--word", action="append", dest="words", help="add: matches items with this in the "
+                         "subject or text (a case number); every kind of match given must fit")
+    rulings.add_argument("--reopen-if", help="add: when it should come back, in the owner's words")
+    rulings.add_argument("--reopen-word", action="append", dest="reopen_words", help="add: a new matching item "
+                         "with this word reopens it at once (Doorman checks; e.g. Inkasso)")
+    rulings.add_argument("--reopen-on-attachment", action="store_true", help="add: a new matching item with an "
+                         "attachment reopens it")
+    rulings.add_argument("--note", help="add: e.g. who has it now")
+    rulings.add_argument("--review-days", type=int, help="add: ask the owner again after this many days "
+                                                         "(default 30)")
+    rulings.add_argument("--why", help="reopen, end: why, in a sentence")
     activity = sub.add_parser("activity", parents=[output], help="tell Doorman a tool call starts or ends, so the "
                                                                  "network log shows which call made a connection; "
                                                                  "`activity hook` is Claude Code's PreToolUse/"
@@ -991,6 +1019,8 @@ def main(argv=None) -> None:
         run_egress(args)
     elif args.cmd == "activity":
         run_activity(args)
+    elif args.cmd == "rulings":
+        run_rulings(args)
 
 
 def run_help(name: str | None, sub, out: str = "text") -> None:
@@ -1137,6 +1167,55 @@ def run_ask_owner(args) -> None:
         return
     args.target, args.timeout = f"owner-question:{asked['id']}", args.wait
     run_wait(args)
+
+
+def ruling_line(r: dict) -> str:
+    parts = [f"#{r['id']} {r['status']}", r["kind"], r["subject"]]
+    if r.get("note"):
+        parts.append(r["note"])
+    match = r.get("match") or {}
+    if match:
+        parts.append("match " + "; ".join(f"{k} {', '.join(v)}" for k, v in match.items()))
+    if r.get("reopen_if"):
+        parts.append(f"reopen if: {r['reopen_if']}")
+    reopen = r.get("reopen") or {}
+    checks = list(reopen.get("words") or []) + (["an attachment"] if reopen.get("attachment") else [])
+    if checks:
+        parts.append(f"Doorman reopens on: {', '.join(checks)}")
+    if r.get("reason"):
+        parts.append(f"why: {r['reason']}")
+    if r.get("review") and r["status"] in ("active", "review"):
+        parts.append(f"review {r['review']}")
+    return "  ·  ".join(parts)
+
+
+def run_rulings(args) -> None:
+    """doorman rulings [list|add|reopen|end]: the owner's word on items an agent would raise again."""
+    if args.action == "list":
+        out = api("GET", "/v1/rulings", query={"all": "true" if args.all else None})
+        if args.out == "json":
+            show(out, args.out)
+        else:
+            print("\n".join(ruling_line(r) for r in out["rulings"]) or "(no rulings)")
+        return
+    if args.action == "add":
+        if not args.subject_or_id or not args.kind or not args.said:
+            usage_error("doorman rulings add \"Stadtwerke reminder INV-2041\" --kind muted --said \"the owner's "
+                        "words\" [--sender ...] [--word ...] [--reopen-if ...] [--reopen-word ...]")
+        body = {"kind": args.kind, "subject": args.subject_or_id, "said": args.said}
+        for field in ("senders", "refs", "words", "reopen_if", "reopen_words", "note", "review_days"):
+            if getattr(args, field) is not None:
+                body[field] = getattr(args, field)
+        if args.reopen_on_attachment:
+            body["reopen_on_attachment"] = True
+        out = api("POST", "/v1/rulings", body)["ruling"]
+        if out["status"] == "proposed":
+            out = {**out, "next": "it waits for the owner's OK: ruling_changed in doorman events says when it holds"}
+        show(out, args.out)
+        return
+    if not (args.subject_or_id or "").isdigit():
+        usage_error(f"doorman rulings {args.action} <id> --why \"...\"")
+    show(api("POST", f"/v1/rulings/{args.subject_or_id}/{args.action}", {"why": args.why or ""}), args.out)
 
 
 def run_egress(args) -> None:

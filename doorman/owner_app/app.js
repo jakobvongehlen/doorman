@@ -1505,6 +1505,113 @@ function attentionCard(item) {
   return card;
 }
 
+// ------------------------------------------------ rulings (rulings.py)
+
+// What the owner decided about an item, so the agent stops raising it: muted, delegated, done. Each says what
+// it matches and what brings it back; Doorman reopens one itself when a new item has its reopen words.
+const RULING_KINDS = [["muted", "Muted", "Not worth raising"], ["delegated", "Delegated", "Someone else has it"], ["done", "Done", "Settled"]];
+const RULING_STATE = { proposed: ["Waits for you", "warn"], active: ["Holds", "ok"], review: ["Up for review", "warn"],
+  reopened: ["Reopened", "danger"], ended: ["Ended", "quiet"], declined: ["Declined", "quiet"] };
+const rulingKind = (k) => (RULING_KINDS.find(([v]) => v === k) || [k, k])[1];
+
+function rulingFacts(r) {
+  const m = r.match || {};
+  const parts = [];
+  if (m.senders) parts.push(`From ${m.senders.join(", ")}`);
+  if (m.words) parts.push(`Mentions ${m.words.join(", ")}`);
+  if (m.refs) parts.push(`Item ${m.refs.join(", ")}`);
+  const back = [...((r.reopen || {}).words || []).map((w) => `“${w}”`), (r.reopen || {}).attachment ? "an attachment" : null].filter(Boolean);
+  return [
+    parts.length ? parts.join(" · ") : "Matches nothing on its own: your agent applies it",
+    r.reopen_if ? `Comes back if ${r.reopen_if}` : null,
+    back.length ? `Doorman reopens it on ${back.join(", ")}` : null,
+    r.said ? `You said: “${r.said}”` : null,
+    r.reason ? `Why: ${r.reason}` : null,
+  ].filter(Boolean);
+}
+
+function rulingCard(r, { inbox = false } = {}) {
+  let card = null;
+  const state = RULING_STATE[r.status] || [r.status, "quiet"];
+  const buttons = [];
+  const done = (text) => () => { toast(text); if (inbox) dismiss(card, "done"); else route(); };
+  const button = (label, kind, call, text) => {
+    const b = h("button", { class: kind, type: "button" }, label);
+    b.onclick = () => act(b, call, done(text));
+    buttons.push(b);
+  };
+  if (r.status === "proposed") {
+    button("No", "", () => api("POST", `/owner/rulings/${r.id}/decline`), "Declined");
+    button("Confirm", "primary", () => api("POST", `/owner/rulings/${r.id}/confirm`), "Confirmed: your agent stops raising it");
+  } else if (["active", "review", "reopened"].includes(r.status)) {
+    if (r.status !== "active") button(r.status === "reopened" ? "Mute again for 30 days" : "Keep 30 more days", r.status === "review" ? "primary" : "",
+      () => api("POST", `/owner/rulings/${r.id}/keep`, { days: 30 }), "Kept");
+    button("End", "quiet", () => api("POST", `/owner/rulings/${r.id}/end`), "Ended: your agent may raise it again");
+  }
+  const who = r.origin === "agent" ? `from ${r.agent || "your agent"}` : "yours";
+  const day = (date) => new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const review = r.review && ["active", "review"].includes(r.status) ? ` · review ${day(r.review)}` : "";
+  // what needs the owner is on the inbox's colour; what just holds, or ended, on a plain card
+  const loud = ["proposed", "review", "reopened"].includes(r.status);
+  card = h("article", { class: `${loud ? "attention" : "surface pad-4"} ruling`, "aria-label": `${rulingKind(r.kind)}: ${r.subject}` },
+    h("div", { class: "grow" },
+      h("h3", { class: "title" }, `${rulingKind(r.kind)}: ${r.subject}`, r.note ? h("span", { class: "meta" }, ` · ${r.note}`) : null),
+      h("p", { class: "meta" }, h("span", { class: `status ${state[1]}` }, state[0]), ` · ${who} · ${when(r.created)}${review}`),
+      rulingFacts(r).map((line) => h("p", { class: "detail" }, line)),
+      buttons.length ? h("div", { class: "actions" }, buttons) : null));
+  return card;
+}
+
+const words = (text) => text.split(",").map((w) => w.trim()).filter(Boolean);
+
+function addRulingForm() {
+  const kind = h("select", { "aria-label": "Kind" }, RULING_KINDS.map(([k, label, hint]) => h("option", { value: k }, `${label}: ${hint}`)));
+  const input = (placeholder, keep) => h("input", { placeholder, "data-keep": `ruling:${keep}` });
+  const subject = input("Stadtwerke reminder INV-2041", "subject");
+  const senders = input("stadtwerke.example", "senders");
+  const wordsIn = input("INV-2041", "words");
+  const reopenIf = input("a debt collector, a court order", "reopen_if");
+  const reopenWords = input("Inkasso, Mahnbescheid", "reopen_words");
+  const attachment = toggle(false, "A new item with an attachment reopens it", async () => {});
+  const field = (label, control, hint) => h("label", { class: "field" }, h("span", { class: "label" }, label), control,
+    hint ? h("span", { class: "hint" }, hint) : null);
+  const add = h("button", { class: "primary block" }, icon("plus", "sm"), "Add ruling");
+  const form = disclose("Add a ruling", [
+    field("Kind", kind), field("What it's about", subject),
+    field("From", senders, "Senders, addresses or domains, comma-separated. Optional."),
+    field("Mentions", wordsIn, "Words in the subject or text, e.g. a case number. Optional. Every part you fill in must fit."),
+    field("Comes back if", reopenIf, "In your words, for your agent."),
+    field("Reopen on", reopenWords, "Words Doorman itself reopens it on, in any new item it matches. Optional."),
+    attachment, add], { keep: "add:ruling" });
+  add.onclick = () => act(add, () => {
+    if (!subject.value.trim()) throw new Error("Say what it's about first.");
+    return api("POST", "/owner/rulings", { kind: kind.value, subject: subject.value.trim(), senders: words(senders.value),
+      words: words(wordsIn.value), reopen_if: reopenIf.value.trim(), reopen_words: words(reopenWords.value),
+      reopen_on_attachment: attachment.querySelector("input").checked });
+  }, () => { toast("Ruling added. It's asked again in 30 days"); forget(form); route(); });
+  return form;
+}
+
+screens.rulings = async () => {
+  const data = await api("GET", "/owner/rulings");
+  const live = data.rulings.filter((r) => ["proposed", "review", "reopened", "active"].includes(r.status));
+  const old = data.rulings.filter((r) => !live.includes(r));
+  const needsOk = toggle(data.agent_needs_ok, "Your agent's rulings wait for your OK", async (want) => {
+    await sensitive("POST", "/owner/rulings/settings", { agent_needs_ok: want });
+    toast(want ? "Your agent's rulings wait for your OK" : "Your agent's rulings hold at once");
+    route();
+  }, { hint: data.agent_needs_ok ? "A push with Confirm. An agent steered by a mail can't silence what that mail is about."
+    : "They hold at once. You still see each one here, and can end it." });
+  return [topbar("Rulings", "#/more"),
+    head("Rulings", "What you decided about an item, so your agent stops raising it. Each says what brings it back."),
+    section("Current", h("div", { class: "stack" }, live.length ? live.map((r) => rulingCard(r))
+      : h("p", { class: "muted small pad" }, "No rulings. Tell your agent “stop reminding me about …” and it proposes one, or add one here.")),
+      { count: live.length || undefined }),
+    section("New", h("div", { class: "list" }, addRulingForm())),
+    section("Settings", h("div", { class: "pad" }, needsOk)),
+    old.length ? section("Ended", h("div", { class: "stack" }, old.map((r) => rulingCard(r))), { count: old.length }) : null];
+};
+
 // ------------------------------------------------ an agent's question (doorman ask-owner)
 
 // The push for a question opens #/inbox/question/<id>, a network request's #/inbox/network/<id>, a
@@ -1720,7 +1827,7 @@ async function revokeAllKeys(button, ask = true) {
 }
 
 const inboxCount = (d) => d.approvals.length + d.changesets.length + (d.attention || []).length
-  + (d.questions || []).length + (d.network || []).length;
+  + (d.questions || []).length + (d.network || []).length + (d.rulings || []).length;
 
 // A new Doorman's Inbox, until the first agent key exists: the two things to do, where "Nothing waiting for
 // you" would stand. The key can come first; a connected plugin only ticks its line.
@@ -1751,7 +1858,8 @@ screens.inbox = async (...args) => {
   const waiting = [sends ? plural(sends, "send", "sends") : null, changes ? plural(changes, "change", "changes") : null,
     data.changesets.length ? plural(data.changesets.length, "changeset", "changesets") : null,
     questions.length ? plural(questions.length, "question", "questions") : null,
-    network.length ? plural(network.length, "network request", "network requests") : null].filter(Boolean);
+    network.length ? plural(network.length, "network request", "network requests") : null,
+    (data.rulings || []).length ? plural(data.rulings.length, "ruling", "rulings") : null].filter(Boolean);
   clearPushes(null, new Set(data.approvals.map((a) => a.id)));  // decided elsewhere or expired: out of the tray
   const open = new Set(questions.map((q) => q.id));
   const openNet = new Set(network.map((r) => r.id));
@@ -1781,6 +1889,9 @@ screens.inbox = async (...args) => {
   const grouped = new Set(groups.flat().map((a) => a.id));
   if (rest.length) out.push(section("Also waiting", h("div", { class: "waiting" }, groups.map(burstRow), rest.map((a) => waitRow(a, grouped.has(a.id))))));
   if (data.changesets.length) out.push(section(data.changesets.length > 1 ? "Changesets" : "Changeset", h("div", { class: "stack" }, data.changesets.map(changesetCard))));
+  const rulingsWaiting = data.rulings || [];
+  if (rulingsWaiting.length) out.push(section("Rulings", h("div", { class: "stack" }, rulingsWaiting.map((r) => rulingCard(r, { inbox: true }))),
+    { count: rulingsWaiting.length, note: "What your agent stops raising. More → Rulings lists them all." }));
   if (attention.length) out.push(section("Needs attention", attention.map(attentionCard), { count: attention.length }));
   if (!data.first_steps && !inboxCount(data)) {
     const pushOff = pushSupported && Notification.permission !== "granted";
@@ -2035,7 +2146,9 @@ const DOORMAN_EVENT_LINES = {
   reminder_due: (d, tasks) => `Reminder due: ${taskWords(d.task_id, tasks).replace(/^T/, "t")}`,
   question_answered: (d) => `The reader ${d.status === "answered" ? "answered" : d.status === "failed" ? "couldn't answer" : "didn't answer in time"} question #${d.question_id}`,
   owner_answered: (d) => (d.status === "answered" ? `You answered: “${short(d.answer, 80)}”` : d.status === "dismissed" ? "You dismissed a question" : "A question to you expired unanswered"),
+  ruling_changed: (d) => `Ruling ${RULING_STATUS[d.status] || d.status}: ${d.subject}${d.reason ? ` (${d.reason})` : ""}`,
 };
+const RULING_STATUS = { proposed: "proposed", active: "holds", review: "up for review", reopened: "reopened", ended: "ended", declined: "declined" };
 
 function eventLine(e, tasks) {
   const lines = e.source === "plugin" ? PLUGIN_EVENT_LINES : DOORMAN_EVENT_LINES;
@@ -3789,6 +3902,10 @@ screens.more = async () => {
     h("a", { class: "row-item link-row", href: "#/status" }, icon(!status ? "check" : status.paused ? "power" : statusHeadline(status).problems ? "warn" : "check"),
       h("div", { class: "grow" }, h("div", { class: "primary-text" }, status ? statusHeadline(status).text : "Status"),
         h("div", { class: "secondary-text" }, status ? weekLine(status.week) : "Agents, plugins, backups and the last 7 days")),
+      icon("chev")),
+    h("a", { class: "row-item link-row", href: "#/rulings" }, icon("check"),
+      h("div", { class: "grow" }, h("div", { class: "primary-text" }, "Rulings"),
+        h("div", { class: "secondary-text" }, "What your agent stops raising, and what brings it back")),
       icon("chev"))));
 
   // notifications
@@ -3979,7 +4096,8 @@ const WATCHED_SCREENS = ["inbox", "approvals", "review", "changesets"];
 let watchTimer = null;
 let seenWaiting = null;  // what waited when the screen was last fetched for it
 const waitingKey = (d) => JSON.stringify([d.approvals.map((a) => [a.id, a.payload_hash]).sort(), d.changesets.map((c) => c.id).sort(),
-  (d.questions || []).map((q) => q.id), (d.network || []).map((r) => r.id), (d.attention || []).map((a) => [a.id, a.count]), !!d.first_steps]);
+  (d.questions || []).map((q) => q.id), (d.network || []).map((r) => r.id), (d.attention || []).map((a) => [a.id, a.count]),
+  (d.rulings || []).map((r) => [r.id, r.status]), !!d.first_steps]);
 const screenName = () => (location.hash || "#/inbox").split("/")[1] || "inbox";
 
 async function watch() {
@@ -4535,7 +4653,7 @@ screens.network = async () => {
       h("div", { class: "quiet-row tight" }, renew))))];
 };
 
-const DETAIL_SCREENS = ["approvals", "review", "changesets", "task", "status", "privacy", "guard", "quarantine", "semantic", "network"];  // pushed screens with a back link, no tab bar on phones
+const DETAIL_SCREENS = ["approvals", "review", "changesets", "task", "status", "privacy", "guard", "quarantine", "semantic", "network", "rulings"];  // pushed screens with a back link, no tab bar on phones
 const LIVE_SCREENS = ["inbox", "journal", "tasks", "task", "approvals", "review", "changesets", "status", "guard"];  // re-fetched when the app comes back
 let current = null;
 let doormanPaused = false;
@@ -4586,7 +4704,7 @@ async function route(opts = {}) {
   shell.classList.toggle("bare", tabs.hidden);
   if (DETAIL_SCREENS.includes(key) && window.matchMedia("(min-width: 900px)").matches) { tabs.hidden = false; shell.classList.remove("bare"); }
   for (const a of tabs.querySelectorAll("a")) {
-    const tab = ["status", "privacy", "guard", "quarantine", "semantic", "network"].includes(key) ? "more" : key === "task" ? "tasks" : key;
+    const tab = ["status", "privacy", "guard", "quarantine", "semantic", "network", "rulings"].includes(key) ? "more" : key === "task" ? "tasks" : key;
     if (a.dataset.tab === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   const slow = navigated ? setTimeout(() => { if (run === routing) view.replaceChildren(skeleton()); }, 150) : null;

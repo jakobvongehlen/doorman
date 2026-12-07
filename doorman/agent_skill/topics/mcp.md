@@ -22,6 +22,7 @@ commands like this:
 | `doorman events --follow` | `events`, called again with the `cursor` it returned as `after` |
 | `doorman events --wait N --incoming` / `--types a,b` | `events` with `wake: incoming` / `wake: a,b` |
 | `doorman tasks`, `claim`, `report`, `task renew`, `remind` | `tasks` with `action: list`, `claim`, `report`, `renew`, `remind` |
+| `doorman rulings`, `rulings add …`, `reopen <id>`, `end <id>` | `rulings` with `action: list` (`all`), `add` (`kind, subject, said, senders, refs, words, reopen_if, reopen_words, reopen_on_attachment, note, review_days`), `reopen` / `end` (`ruling_id, why`) |
 | `doorman upload <file>` | `upload` with `name, content_base64` |
 | `doorman keep <file> --title … --based-on …` | `call` with `name: files.keep, args: {content, name, title, based_on}` (or `source: upload:<sha256>`) |
 | `doorman undo <id>` / `doorman undo --task <id>` | `undo` with `entry` / `task_id` |

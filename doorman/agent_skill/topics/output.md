@@ -25,6 +25,7 @@ you filter it. Where the data is:
 | `doorman journal` | `.entries[]` | |
 | `doorman status` (no id) | `.approvals[]`, `.checking[]`, `.owner_questions[]`, `.task` (with `.lease_until`) | |
 | `doorman call`, `undo`, `status`, `changeset`, `tasks`, `claim`, `propose`, `ask-owner` | the answer itself | `undo`: `.reverted[].undone` says what it put back |
+| `doorman rulings` | `.rulings[]`, `.needs_ok` | `rulings add`, `reopen`, `end`: the ruling itself (`.status`) |
 | `doorman wait` | the answer itself | `.outcome`, `.done`, and `.entry`, `.changeset`, `.question` or `.owner_question` |
 | `doorman help` | `.commands`; for a read or tool its schema, `.may_ask` when it can become a send | |
 

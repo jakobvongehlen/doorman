@@ -61,6 +61,8 @@ TYPES = {
                       "question",
     "egress_decided": "request_id, target, status (granted, denied, expired), scope (once, task, always; null "
                       "unless granted), expires (when the exception ends; null for always and when not granted)",
+    "ruling_changed": "ruling_id, status (proposed, active, review, reopened, ended, declined), kind (muted, "
+                      "delegated, done), subject, reason (why it was reopened or ended, when it was)",
     "caps_changed": "version, changes (what changed, in words: \"mail: send switched off\"; empty when only "
                     "descriptions or parameters changed, e.g. after an update; missing when it isn't known)",
 }

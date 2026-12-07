@@ -699,6 +699,11 @@ button.tool-open .tname { display: flex; flex-wrap: wrap; align-items: center; g
 .attention .times { margin-left: var(--s2); padding: 0 6px; border-radius: 999px; background: var(--inner); color: var(--ink-2); font-size: var(--t-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
 .attention .detail { font-size: var(--t-sm); color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; margin-top: 2px; }
 .attention .actions { margin: var(--s2) 0 calc(-1 * var(--s2)) calc(-1 * var(--s3)); gap: 0; }
+/* a ruling: on the inbox's colour while it needs the owner, on a plain card while it holds or after */
+.ruling .title { font-weight: 600; font-size: var(--t-md); }
+.ruling .title + .meta { margin: 2px 0 var(--s2); }
+.surface.ruling .detail { font-size: var(--t-sm); color: var(--ink-2); overflow-wrap: anywhere; margin-top: 2px; }
+.surface.ruling .actions { margin: var(--s2) 0 calc(-1 * var(--s2)) calc(-1 * var(--s3)); gap: 0; }
 
 .empty { padding: var(--s7) var(--s4); text-align: center; }
 .empty .mark { display: inline-grid; place-items: center; width: 64px; height: 64px; border-radius: 50%;

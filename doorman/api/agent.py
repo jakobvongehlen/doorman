@@ -537,6 +537,32 @@ def create_agent_app(engine: Engine) -> FastAPI:
         key, session = who
         return {"owner_question": engine.owner_questions.get(session, key, qid)}
 
+    @app.get("/v1/rulings")
+    def rulings(all: bool = False, who=Depends(caller)):
+        """doorman rulings: what the owner decided about items (rulings.py), newest first. Without `all`, the
+        ones proposed, holding, up for review or reopened."""
+        key, session = who
+        return {"rulings": engine.rulings.list_for(session, key, everything=all),
+                "needs_ok": engine.rulings.agent_needs_ok()}
+
+    @app.post("/v1/rulings")
+    def add_ruling(body: dict = Body(...), who=Depends(caller)):
+        """doorman rulings add: {kind, subject, said, note?, senders?, refs?, words?, reopen_if?, reopen_words?,
+        reopen_on_attachment?, review_days?}. It waits for the owner's OK (`proposed`) unless they let agents'
+        rulings hold at once; ruling_changed in the feed says when it holds."""
+        key, session = who
+        return {"ruling": engine.rulings.add(session, key, unmark(body))}
+
+    @app.post("/v1/rulings/{rid}/reopen")
+    def reopen_ruling(rid: int, body: dict = Body(default={}), who=Depends(caller)):
+        key, session = who
+        return {"ruling": engine.rulings.agent_reopen(session, key, rid, unmark(body).get("why"))}
+
+    @app.post("/v1/rulings/{rid}/end")
+    def end_ruling(rid: int, body: dict = Body(default={}), who=Depends(caller)):
+        key, session = who
+        return {"ruling": engine.rulings.agent_end(session, key, rid, unmark(body).get("why"))}
+
     @app.get("/v1/reader/questions")
     async def reader_questions(wait: float = 0, limit: int = 5, who=Depends(caller)):
         """doorman-reader: questions waiting for an answer, each leased to this key for a few minutes. With

@@ -240,6 +240,7 @@ class Search:
             if places and isinstance(item, dict) and not item.get("held"):
                 item = {**item, "also": places}
             results.append(_without_internal(item))
+        results = self.engine.rulings.mark(results)  # hits the owner made a ruling about say so
         for name in allowed:
             state = self.engine.library.feed_state(name)
             if state.get("error"):

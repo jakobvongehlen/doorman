@@ -311,6 +311,7 @@ def create_owner_app(engine: Engine) -> FastAPI:
             "paused": engine.killed(),
             "attention": engine.attention_stacked(),  # the same message several times: once, with its count
             "questions": engine.owner_questions.open(),  # an agent asks (owner_questions.py)
+            "rulings": engine.rulings.inbox(),  # an agent's to confirm, and those up for review (rulings.py)
             "network": engine.egress.open_requests(),  # an agent asks for network access (egress/service.py)
             "first_steps": engine.first_steps(),  # a new owner's Get started card
         }
@@ -393,6 +394,38 @@ def create_owner_app(engine: Engine) -> FastAPI:
         if not engine.dismiss_attention(item_id):
             raise Denied("nothing open with that id", "not_found")
         return {"ok": True}
+
+    @app.get("/owner/rulings", dependencies=[Depends(owner)])
+    def rulings():
+        return engine.rulings.owner_list()
+
+    @app.post("/owner/rulings", dependencies=[Depends(owner)])
+    def add_ruling(body: dict = Body(...)):
+        return engine.rulings.owner_add(body)
+
+    @app.post("/owner/rulings/settings", dependencies=[Depends(fresh)])
+    def ruling_settings(body: dict = Body(...)):
+        """{agent_needs_ok}: whether an agent's ruling waits for the owner's OK. A fresh check, like the trust
+        list: letting them hold at once lets a steered agent keep something out of the briefings."""
+        return engine.rulings.set_agent_needs_ok(body.get("agent_needs_ok"))
+
+    @app.post("/owner/rulings/{rid}", dependencies=[Depends(owner)])
+    def edit_ruling(rid: int, body: dict = Body(...)):
+        return engine.rulings.owner_edit(rid, body)
+
+    @app.post("/owner/rulings/{rid}/{action}", dependencies=[Depends(owner)])
+    def decide_ruling(rid: int, action: str, body: dict = Body(default={})):
+        """confirm or decline an agent's ruling (also from the push's buttons), keep {days} one up for review
+        or reopened, end one."""
+        if action == "confirm":
+            return engine.rulings.confirm(rid)
+        if action == "decline":
+            return engine.rulings.decline(rid)
+        if action == "keep":
+            return engine.rulings.keep(rid, body.get("days"))
+        if action == "end":
+            return engine.rulings.owner_end(rid)
+        raise Denied("confirm, decline, keep or end", "not_found")
 
     @app.post("/owner/attention/{item_id}/mute", dependencies=[Depends(owner)])
     def mute_attention(item_id: int):

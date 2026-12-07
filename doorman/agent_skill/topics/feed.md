@@ -41,6 +41,7 @@ an id. Each has `id`, `ts`, `type`, `ref` and:
 | `question_answered` | the reader answered your `doorman ask` (or couldn't) | `question_id`, `item` (the ref), `status`: `answered`, `failed`, `expired` | `doorman answer <id>` |
 | `owner_answered` | the owner answered your `doorman ask-owner` (or dismissed it, or a day passed) | `question_id`, `question`, `status`: `answered`, `dismissed`, `expired`, `answer` (the owner's text) | carry on with the answer; dismissed: don't ask again, decide or report |
 | `caps_changed` | what you may read and do changed (a plugin or tool switched, set to ask or auto, read-only, set up or removed) | `version`, `changes` (in words: `"mail: send switched off"`; `[]` when only descriptions changed) | `doorman caps --brief` again |
+| `ruling_changed` | a ruling was added, confirmed, declined, reopened, ended or came up for review (any key's, or the owner's) | `ruling_id`, `status`: `proposed`, `active`, `review`, `reopened`, `ended`, `declined`, `kind`, `subject`, `reason` (reopened or ended) | `reopened`: raise the item it's about; `active`: leave it out of briefings; `doorman rulings` for the whole list |
 | `egress_decided` | the owner decided on your `doorman egress request` | `request_id`, `target`, `status`: `granted`, `denied`, `scope`: `once`, `task`, `always`, `expires` (once and task) | granted: try again; denied: do without it or report |
 
 **Plugin events.** Doorman asks the plugins every few minutes what happened: new mail (`new_mail`), a

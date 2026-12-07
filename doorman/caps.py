@@ -47,6 +47,8 @@ def caps_for(engine, key: dict, session: dict, off: dict | None = None) -> dict:
         "questions": {"enabled": has_reader and key["role"] != "reader", "answer_chars": ANSWER_CHARS},
         # doorman ask-owner: a question to the owner, answered in their inbox (owner_questions.py)
         "ask_owner": {"enabled": key["role"] != "reader", "open_max": OPEN_PER_KEY},
+        # doorman rulings: what the owner decided about an item; an agent's wait for the owner's OK (rulings.py)
+        "rulings": {"enabled": key["role"] != "reader", "needs_ok": engine.rulings.agent_needs_ok()},
         **({"reader": {"events_cursor": (engine.reader_status(key["id"]) or {}).get("events_cursor")}}
            if key["role"] == "reader" else {}),
         # network watch: the agent's traffic goes through Doorman's proxy (doorman egress request, blocked)

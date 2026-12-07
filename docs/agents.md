@@ -138,6 +138,7 @@ soon as something happens. There is no polling.
 | `task_created`, `task_cancelled`, `reminder_due` | a new task; you closed one or its lease ran out; a reminder the key set is due |
 | `owner_answered`, `question_answered` | your answer to `ask-owner`; the reader's answer to `ask` |
 | `egress_decided` | your decision on a network access request |
+| `ruling_changed` | a ruling was proposed, confirmed, declined, reopened, ended or came up for review |
 | `caps_changed` | a plugin or tool was switched, set up or removed; `changes` says what |
 
 | From plugins | Meaning |
@@ -182,6 +183,31 @@ asks". You tap an option, type an answer, or dismiss it.
 - A question nobody answers within 24 hours expires. A key has at most 5 open; reader keys can't ask.
 - **A typed answer is owner text.** An address, number or link you type counts as yours in the
   recipient check, for sends by that key in that task. A tapped option doesn't: its text is the agent's.
+
+### Rulings
+
+When you tell your agent to stop raising something ("that bill is wrong", "Anna is replying",
+"that's settled"), it writes a ruling instead of a line in its own prompt or memory:
+
+```sh
+doorman rulings add "Stadtwerke reminder INV-2041" --kind muted --said "that bill is wrong" \
+  --sender stadtwerke --word INV-2041 --reopen-if "a debt collector, a court order" \
+  --reopen-word Inkasso --reopen-on-attachment
+```
+
+- **Kinds:** muted (not worth raising), delegated (someone else has it), done (settled).
+- **What it's about:** senders, refs and words in the subject or text; every part given must fit.
+  Reads, search hits and plugin events about one carry `ruling`, so the agent leaves them out of its
+  briefings. A ruling never hides anything from you, the feed or the journal.
+- **The way back:** `reopen_if` in your words, for the agent; and words (and an attachment) Doorman
+  checks itself on each new item the ruling matches. When one fits, Doorman reopens the ruling, pushes
+  it to you and tells the agents.
+- **Your OK first.** An agent's ruling waits for you: a push with Confirm, and a card in the Inbox
+  with the words of yours it cites. An agent steered by a mail must not be able to silence what that mail
+  is about. More → Rulings can let them hold at once (after a passkey or password check).
+- **Review:** after 30 days a ruling is up for review in your Inbox: keep it or end it. It holds until
+  you decide. More → Rulings lists them all, and you can add, end and keep them there. Agents may end or
+  reopen a ruling; keeping and confirming are yours.
 
 ### Undo
 

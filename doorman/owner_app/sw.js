@@ -31,6 +31,11 @@ const ASKS = {
       return ["Applied", data.approval_id ? "What it sends asks you once more." : "See it in the journal."];
     },
   },
+  ruling: {
+    yes: "Confirm", no: "No",
+    call: (id, yes) => [`/owner/rulings/${id}/${yes ? "confirm" : "decline"}`, {}],
+    done: (yes) => (yes ? ["Ruling confirmed", "Your agent stops raising it, unless it reopens."] : ["Ruling declined", "Nothing changes."]),
+  },
   quarantine: {
     yes: "Release", no: "Keep held back",
     call: (id, yes) => [`/owner/quarantine/${id}/${yes ? "release" : "keep"}`, {}],

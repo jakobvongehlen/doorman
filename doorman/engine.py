@@ -34,6 +34,7 @@ from .policy import Policy
 from .provenance import Provenance
 from .pseudonym import Pseudonymizer
 from .owner_questions import OwnerQuestions
+from .rulings import Rulings
 from .questions import Questions
 from .egress.service import Egress
 from .readlog import ReadLog
@@ -160,6 +161,7 @@ class Engine:
         self.setup = AgentSetup(self)         # what agents may change about the setup (agent_setup.py)
         self.questions = Questions(self)      # agents' questions to the reader about one item (questions.py)
         self.owner_questions = OwnerQuestions(self)  # agents' questions to the owner (owner_questions.py)
+        self.rulings = Rulings(self)  # what the owner decided about an item, and what reopens it (rulings.py)
         self.feed = Feed(self)                # Doorman's own events, each key's cursor, the bell (feed.py)
         self.sends = Sends(self)              # approved sends off the owner's request; unknown ones checked
         self.egress = Egress(self)            # network watch: the proxy's rules, leak check, log (egress/service.py)
@@ -437,6 +439,7 @@ class Engine:
         except Exception as exc:
             self.reads.add(key, session, name, params, status="failed", error=str(exc))
             raise
+        data = self.rulings.mark(data)  # items the owner made a ruling about say so
         shown, hidden = self.pseudonyms.hide(data, self.plugin_type(name.split(".", 1)[0]))
         self.reads.add(key, session, name, params, data, trust=trust, hidden=hidden,
                        status="unscanned" if unscanned else "ok", error=unscanned)
@@ -2060,6 +2063,10 @@ class Engine:
             data = {k: _capped(v) for k, v in event.items() if k not in EVENT_KEYS}
             self.db.exec("INSERT INTO events(ts, plugin, type, ref, data) VALUES(?,?,?,?,?)",
                          (ts, instance, event["type"][:100], str(event.get("ref") or "")[:500] or None, dumps(data)))
+        try:
+            self.rulings.check_new(instance, events)  # a new item a ruling's reopen words or attachment fit
+        except Exception:  # noqa: BLE001 - the events are stored; a broken ruling must not lose them
+            log.exception("checking rulings against %s's events", instance)
 
     def watch_status(self) -> dict:
         """For each switched-on plugin with events: when Doorman last asked it (`polled`, None before the first
@@ -2135,6 +2142,7 @@ class Engine:
         items = [{**m, **item, "id": m["id"]} if item.get("quarantined") else item for m, item in zip(meta, items)]
         self.auth.taint(session["id"], True, False)
         self.provenance.record(session["id"], items, "events", "third_party")
+        items = self.rulings.mark(list(items))
         shown, changed = [], set()
         for m, item in zip(meta, items):
             value, hid = self.pseudonyms.hide(item, self.plugin_type(m["plugin"]))
@@ -2432,7 +2440,8 @@ class Engine:
                      self.prune_events,
                      self.guard.stop_if_idle,
                      self.extractor.stop_if_idle, self.embedder.stop_if_idle, self.embedder.ensure_downloaded,
-                     self.prune_uploads, self.prune_tables, self.owner_questions.sweep, self.egress.sweep):
+                     self.prune_uploads, self.prune_tables, self.owner_questions.sweep, self.rulings.sweep,
+                     self.egress.sweep):
             if not plugins and step.__name__ in self.PLUGIN_STEPS:
                 continue
             try:

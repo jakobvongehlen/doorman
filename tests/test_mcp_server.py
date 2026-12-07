@@ -54,7 +54,7 @@ def test_initialize_and_list_the_tools(world):
     assert note.status_code == 202
     tools = {t["name"]: t for t in mcp.rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"caps", "read", "search", "call", "propose", "ask", "wait", "events", "tasks", "upload",
-                          "undo", "ask_owner", "request_network_access"}
+                          "undo", "ask_owner", "request_network_access", "rulings"}
     for name in ("caps", "read", "search", "wait", "events"):
         assert tools[name]["annotations"]["readOnlyHint"] is True
     assert tools["call"]["annotations"] == {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
