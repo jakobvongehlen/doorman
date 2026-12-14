@@ -11,11 +11,10 @@ request a browser sends (it carries an Origin header) must come from a local pag
 
 Tools: a handful of generic ones over the agent API rather than one per plugin tool, so the tool list stays
 short and doesn't change when the owner switches a plugin on: caps, read, search, call, undo, propose, ask,
-ask_owner, request_network_access, wait, events, tasks, rulings, upload. Each runs as a request to the REST API inside this process (same
+ask_owner, wait, events, tasks, rulings, upload. Each runs as a request to the REST API inside this process (same
 checks, same journal, same lease renewal), and its answer comes back as text, third-party content inside the
 spotlight notice and tags, as `doorman` prints it. Those inner requests carry the caller's own address, so
-whatever goes by `request.client` (the network watch's address of each key: a leak or a decoy key pauses
-the keys seen there, an exception holds for the asking agent's address) sees the agent, never 127.0.0.1.
+whatever goes by `request.client` sees the agent, never 127.0.0.1.
 """
 
 from __future__ import annotations
@@ -149,19 +148,11 @@ TOOLS = [
                              "options": {"type": "array", "items": {"type": "string"}, "maxItems": 6}},
                             ["question"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
-    {"name": "request_network_access", "title": "Ask the owner to let a host through",
-     "description": "When the owner's network rules blocked a connection the task needs (a 403 with the header "
-                    "X-Doorman-Egress, or a dropped connection): target (a host, *.example.com, an IP address or "
-                    "a network, optionally :port; no scheme or path) and reason (why the task needs it). The "
-                    "owner allows it once, for this task, always, or not: follow it with wait "
-                    "egress-request:<id>. Never try to get around a block.",
-     "inputSchema": _schema({"target": {"type": "string"}, "reason": {"type": "string"}}, ["target", "reason"]),
-     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
     {"name": "wait", "title": "Follow one action to its end",
-     "description": f"for: an entry id (12 or entry:12), changeset:<id>, question:<id>, owner-question:<id> "
-                    f"or egress-request:<id>. Answers when it "
+     "description": f"for: an entry id (12 or entry:12), changeset:<id>, question:<id> or owner-question:<id>. "
+                    f"Answers when it "
                     f"ended (sent, done, declined with the owner's note, expired, failed, unknown, reverted, "
-                    f"applied, rejected, answered, granted, denied) or after timeout seconds (at most {MCP_WAIT}; done false: "
+                    f"applied, rejected, answered) or after timeout seconds (at most {MCP_WAIT}; done false: "
                     f"call again). declined is the owner's no: read the note, don't resend. unknown: a send "
                     f"broke off and may have gone out: never resend it, tell the owner to check.",
      "inputSchema": _schema({"for": {"type": "string"},
@@ -264,9 +255,6 @@ def _refuse(request: Request) -> Response | None:
     if key is None:
         return JSONResponse({"error": "unauthenticated", "reason": "missing or revoked agent key"}, status_code=401,
                             headers={"WWW-Authenticate": 'Bearer realm="doorman"'})
-    # the network proxy knows a connection only by its source address: this key is the one calling from it
-    # (also for a call that runs no tool: initialize, tools/list)
-    engine.egress.client_seen(request.client.host if request.client else None, key["id"])
     return None
 
 
@@ -370,9 +358,6 @@ async def _call(app: FastAPI, request: Request, name: str, args: dict) -> str:
         if name == "ask_owner":
             body = {"question": args.get("question"), **({"options": args["options"]} if args.get("options") else {})}
             return _text(await go("POST", "/v1/owner-questions", body))
-        if name == "request_network_access":
-            return _text(await go("POST", "/v1/egress/requests", {"target": args.get("target"),
-                                                                 "reason": args.get("reason")}))
         if name == "wait":
             target = str(args.get("for") or "")
             target = target if ":" in target else f"entry:{target}"

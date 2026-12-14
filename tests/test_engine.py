@@ -263,7 +263,7 @@ def test_honeytoken_blocks_and_ends_session(tmp_path):
 
 
 def test_a_honeytoken_pauses_the_whole_key_until_the_owner_resumes_it(tmp_path):
-    """Ending only the session that tripped the decoy left the agent a missing header away from a fresh,
+    """Ending only the session that tripped the honeytoken left the agent a missing header away from a fresh,
     clean one, free to try a paraphrase. The key is paused instead; the owner is told and resumes it."""
     engine = make_engine(tmp_path, honeytokens=["CANARY-7781"])
     pushed = []
@@ -1077,7 +1077,7 @@ def test_ask_again_needs_a_key_that_can_hear_it(engine, agent):
 
 
 def test_approvals_of_a_key_a_honeytoken_paused_carry_the_warning(tmp_path):
-    """A send the agent asked for before it tripped a decoy waits on: the owner may still want it. Its card
+    """A send the agent asked for before it tripped a honeytoken waits on: the owner may still want it. Its card
     says the key is paused, and Accept on its push no longer approves in place."""
     engine = make_engine(tmp_path, honeytokens=["CANARY-7781"])
     engine.db.exec("INSERT INTO trust(kind, value, label, created) VALUES('email','anna@example.org','Anna','x')")

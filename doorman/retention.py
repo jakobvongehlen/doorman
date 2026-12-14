@@ -12,9 +12,8 @@
   records).
 
 Always: owner sessions that expired, passkey prompts nobody answered, push endpoints a service dropped over
-30 days ago, devices that logged out over a year ago. Elsewhere: the read log (read_log_days), the event feed (events_days), uploads (uploads.keep_days),
-and the network watch (egress/service.py sweep): fingerprints of reads after egress.match_hours, the proxy's
-log, tool calls, agent addresses and decided access requests after egress.log_days.
+30 days ago, devices that logged out over a year ago. Elsewhere: the read log (read_log_days), the event feed
+(events_days) and uploads (uploads.keep_days).
 
 Kept on purpose: the journal and what hangs off it (approvals, changesets, tasks, agent sessions), which is
 your history and what undo works from; and `pseudonyms`. A placeholder can sit in a long-lived agent's

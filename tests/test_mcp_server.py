@@ -54,7 +54,7 @@ def test_initialize_and_list_the_tools(world):
     assert note.status_code == 202
     tools = {t["name"]: t for t in mcp.rpc("tools/list")["result"]["tools"]}
     assert set(tools) == {"caps", "read", "search", "call", "propose", "ask", "wait", "events", "tasks", "upload",
-                          "undo", "ask_owner", "request_network_access", "rulings"}
+                          "undo", "ask_owner", "rulings"}
     for name in ("caps", "read", "search", "wait", "events"):
         assert tools[name]["annotations"]["readOnlyHint"] is True
     assert tools["call"]["annotations"] == {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
@@ -158,28 +158,3 @@ def test_tasks(world):
     assert engine.tasks.get(task_id)["status"] == "done"
     text, error = mcp.tool("tasks", action="renew")
     assert error and "no claimed task" in text
-
-
-def test_mcp_calls_are_noted_at_the_callers_address_not_127_0_0_1(tmp_path):
-    """The tools run as requests to the REST API inside this process: they carry the agent's own address, so
-    the network watch ties its connections, leaks and decoy keys to its key (egress client_seen)."""
-    engine = make_engine(tmp_path, honeytokens=["canary-7f3a9c2e"])
-    engine.egress.new_token()
-    token = engine.auth.create_key("claude", "solo")
-    key_id = engine.auth.list_keys()[0]["id"]
-    http = TestClient(create_agent_app(engine), headers={"Authorization": f"Bearer {token}"},
-                      client=("172.29.0.3", 41000))
-    try:
-        mcp = Mcp(http)
-        mcp.rpc("initialize", {"protocolVersion": "2025-06-18"})  # no tool: still noted
-        assert engine.egress.keys_for_ip("172.29.0.3") == [key_id]
-        mcp.tool("caps")
-        mcp.tool("read", name="notes.list_notes", params={})
-        ips = {r["ip"] for r in engine.db.all("SELECT ip FROM agent_addresses WHERE key_id=?", (key_id,))}
-        assert ips == {"172.29.0.3"}
-        # so a honeytoken leaving from that address pauses the MCP agent's key
-        out = engine.egress.check({"client_ip": "172.29.0.3", "host": "x.example", "prints": [],
-                                   "honeytokens": ["canary-7f3a9c2e"]})
-        assert out["action"] == "deny" and engine.auth.paused(key_id)
-    finally:
-        clock.reset()

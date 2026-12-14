@@ -40,8 +40,6 @@ class Tasks:
         task_id = self.db.exec(
             "INSERT INTO tasks(text, origin, trusted, status, created, due, source_ref, key_id) "
             "VALUES(?,?,?,?,?,?,?,?)", (text, origin, int(trusted), "pending", now, due or now, source_ref, key_id))
-        if origin.startswith("trigger:"):  # someone else's words the agent gets: fingerprinted like a read
-            self.engine.egress.note_task(task_id, text, origin)
         self.engine.feed.announce_task(task_id)  # due now: right away; later: the worker's tick
         return task_id
 

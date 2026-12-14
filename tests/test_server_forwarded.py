@@ -1,5 +1,5 @@
 """Whose X-Forwarded-For the agent API believes (server.forwarded_from), and that uvicorn then gives the
-agent's own address to Doorman, as network watch needs it to tie an address to a key."""
+agent's own address to Doorman."""
 
 import asyncio
 

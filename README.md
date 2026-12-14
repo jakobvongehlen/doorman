@@ -81,8 +81,6 @@ Off until you switch them on:
 
 - **[Injection guard](docs/third-party-content.md#the-injection-guard):** a local classifier holds back mail,
   files and chats that look like prompt injection.
-- **[Network watch](docs/network-watch.md):** an egress proxy logs and filters what the
-  agent's own container sends out.
 - **[Semantic search](docs/search.md#semantic-search):** finds documents by meaning, across languages.
 - **[Reader and actor](docs/reader-actor.md):** one key reads
   outside text and can't write, the other writes and never sees it.

@@ -3,15 +3,11 @@
 # Notifications go from Doorman straight to the phone app as Web Push; no extra service.
 # No service here gets the Docker socket: whoever holds it controls the host, and none of them needs it.
 #
-# Three setups, chosen once with COMPOSE_FILE in deploy/.env (see .env.example), so that plain
+# The setup is chosen once with COMPOSE_FILE in deploy/.env (see .env.example), so that plain
 # `docker compose up -d`, `exec`, `logs` and `down` always mean the whole stack:
-#   compose.yaml                                          Doorman; your agent joins the doorman-agent network
-#   compose.yaml:compose.egress.yaml:compose.hermes.yaml  plus network watch, with Hermes behind the proxy
-#   compose.yaml:compose.egress.yaml:compose.myagent.yaml plus network watch, your own agent (a copy of
-#                                                         compose.hermes.yaml)
-# Network watch (compose.egress.yaml, deploy/egress/README.md): the agent's only way out is the egress proxy,
-# which logs every connection, applies the owner's rules and reports or blocks requests carrying what Doorman served.
-# The WhatsApp sidecar and the reader are profiles in any of them (COMPOSE_PROFILES in .env, or --profile).
+#   compose.yaml                       Doorman; your agent joins the doorman-agent network
+#   compose.yaml:compose.hermes.yaml   plus Hermes as the agent, on that network
+# The WhatsApp sidecar and the reader are profiles in either (COMPOSE_PROFILES in .env, or --profile).
 services:
   doorman:
     build:
@@ -34,7 +30,7 @@ services:
       - "${DOORMAN_OWNER_BIND:-127.0.0.1}:8711:8711"
     networks:
       agent: {}
-      default: {}                    # compose.egress.yaml adds the proxy's two networks
+      default: {}
     # Starts as root for privsep.py, which runs Doorman as the user doorman and each plugin as a user
     # of its own; these are all the rights it needs. Plugins also lock themselves down with Landlock and
     # seccomp (Linux 6.7+); Docker's default seccomp profile allows that.

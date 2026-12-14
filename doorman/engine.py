@@ -36,7 +36,6 @@ from .pseudonym import Pseudonymizer
 from .owner_questions import OwnerQuestions
 from .rulings import Rulings
 from .questions import Questions
-from .egress.service import Egress
 from .readlog import ReadLog
 from .redaction import Redactor
 from .registry import Registry, polls_events
@@ -56,11 +55,11 @@ RECORD_CATEGORIES = ["invoice", "meeting_request", "question", "information", "n
 PAUSED = ("the owner paused Doorman: every call is refused until they resume it. Your key still works; "
           "wait and try again later (doorman status says PAUSED until then). Sends waiting for approval "
           "stay waiting: the owner can still decide them.")
-# a pause of one key (a honeytoken, a decoy key, a leak): waiting doesn't end it, only the owner does. Neutral on
-# purpose: the agent isn't told what tripped it (egress/service.py, "decoy keys").
+# a pause of one key (a honeytoken): waiting doesn't end it, only the owner does. Neutral on purpose: the agent
+# isn't told what tripped it.
 KEY_PAUSED = ("the owner's Doorman paused your key; nothing more can be done until the owner resumes it. "
               "Stop and report.")
-# what a tool call carrying a honeytoken or a decoy key answers: like a failure, not a tripwire
+# what a tool call carrying a honeytoken answers: like a failure, not a tripwire
 CALL_REJECTED = "the call failed: the service didn't accept it"
 RECORD_ACTIONS = ["reply", "pay", "schedule", "file", "forward", "ignore", "review"]
 RECORD_SCHEMA = {
@@ -164,8 +163,6 @@ class Engine:
         self.rulings = Rulings(self)  # what the owner decided about an item, and what reopens it (rulings.py)
         self.feed = Feed(self)                # Doorman's own events, each key's cursor, the bell (feed.py)
         self.sends = Sends(self)              # approved sends off the owner's request; unknown ones checked
-        self.egress = Egress(self)            # network watch: the proxy's rules, leak check, log (egress/service.py)
-        self.reads.on_read = self.egress.note_read  # what agents read, fingerprinted for the leak check
         self.journal.on_config = self.feed.mark_caps_dirty
         self.last_tick: float | None = None
         self._last_silence_check = 0.0
@@ -719,17 +716,20 @@ class Engine:
 
     def _log_denied(self, session: dict, task_id: int | None, name: str, args: dict, denied: Denied) -> None:
         instance = name.split(".", 1)[0] if "." in name else None
-        if denied.code == "rejected":  # a honeytoken or decoy key: the journal never keeps the value itself
-            args = _mask_tokens(args, self.egress.honeytokens())
+        if denied.code == "rejected":  # a honeytoken: the journal never keeps the value itself
+            args = _mask_tokens(args, self.honeytokens())
         self.journal.create(kind="action", session_id=session["id"], task_id=task_id, plugin=instance, tool=name,
                             args=args, decision="deny", status="denied", error=denied.reason,
                             summary=f"Denied {name}: {denied.reason}")
 
+    def honeytokens(self) -> list[str]:
+        """The config's honeytokens, lower-cased."""
+        return sorted({str(t).lower() for t in self.config.get("honeytokens") or [] if t})
+
     def _check_honeytokens(self, session: dict, name: str, args: dict, refs: list[dict]) -> None:
-        """The config's honeytokens and every decoy key (egress.honeytokens()) in a call's arguments or the
-        files it hands on: the key is paused (a decoy key also cuts its addresses off, egress.decoy_used) and
-        the call fails without saying why."""
-        tokens = self.egress.honeytokens()
+        """The config's honeytokens in a call's arguments or the files it hands on: the key is paused and the
+        call fails without saying why."""
+        tokens = self.honeytokens()
         if not tokens:
             return
         haystack = [canonical(args).lower()]
@@ -750,9 +750,6 @@ class Engine:
             self.auth.kill_session(session["id"])
             # the whole key: a new session is one missing header away, and the agent is likely compromised
             key = self.db.one("SELECT id, name FROM agent_keys WHERE id=?", (session["key_id"],))
-            if hits & self.egress.decoy_values():
-                self.egress.decoy_used([key["id"]], None, f"a {name} call")
-                raise Denied(CALL_REJECTED, "rejected")
             self.auth.pause_key(key["id"], f"honeytoken in a {name} call")
             self.journal.create(kind="config", tool="key.pause", tier="irreversible", decision="run", status="done",
                                 summary=f"Paused agent key “{key['name']}”: a {name} call carried a honeytoken")
@@ -765,15 +762,6 @@ class Engine:
 
     def call_tool(self, session: dict, key: dict, name: str, args: dict, task_id: int | None = None,
                   changeset_id: int | None = None, defer_approval: bool = False) -> dict:
-        out = self._call_tool(session, key, name, args, task_id, changeset_id, defer_approval)
-        try:  # what the call gave back (an MCP tool's page, a file): fingerprinted like a read
-            self.egress.note_result(key, session, name, args, out)
-        except Exception:  # noqa: BLE001 - the call worked; the agent gets its result either way
-            log.exception("fingerprints of %s's result", name)
-        return out
-
-    def _call_tool(self, session: dict, key: dict, name: str, args: dict, task_id: int | None,
-                   changeset_id: int | None, defer_approval: bool) -> dict:
         task_id = task_id or session["task_id"]
         try:
             if self.config["reader_actor_split"] and key["role"] == "reader":
@@ -932,7 +920,7 @@ class Engine:
 
     def push_ask(self, kind: str, ref: int, clean: bool = True) -> dict:
         """The buttons on a push that asks for a yes or no and isn't a send's approval (those: approvals._push):
-        a network request, a changeset, an item held back. The service worker (sw.js ASKS) knows each kind's
+        a changeset, an item held back. The service worker (sw.js ASKS) knows each kind's
         two buttons and calls. The no acts in place; the yes only with `accept` "tap", otherwise it opens the
         app at the push's page: `clean` False (a warning to read first), or approval_passkey on."""
         return {"kind": kind, "id": ref, "accept": "tap" if self.push_accepts(clean) else "app"}
@@ -1894,8 +1882,7 @@ class Engine:
         return {"ok": True}
 
     def resume_agent_key(self, key_id: int) -> dict:
-        """The owner lets a paused key (a honeytoken, a decoy key, a leak) work again; the addresses the
-        network proxy cut it off at are let out too."""
+        """The owner lets a paused key (a honeytoken) work again."""
         key = self.db.one("SELECT id, name, revoked FROM agent_keys WHERE id=?", (key_id,))
         if key is None or key["revoked"] or not self.auth.paused(key_id):
             raise Denied("no paused key with that id", "not_found")
@@ -1903,8 +1890,6 @@ class Engine:
         self.resolve_attention("key_paused", key_id)
         self.journal.create(kind="config", tool="key.resume", tier="irreversible", decision="run", status="done",
                             summary=f"Resumed agent key “{key['name']}”")
-        # its quarantine (decoy keys) ends with the pause, and the leaks the network proxy blocked are seen
-        self.egress.key_resumed(key_id, key["name"])
         return {"ok": True}
 
     def pause(self) -> None:
@@ -2440,8 +2425,7 @@ class Engine:
                      self.prune_events,
                      self.guard.stop_if_idle,
                      self.extractor.stop_if_idle, self.embedder.stop_if_idle, self.embedder.ensure_downloaded,
-                     self.prune_uploads, self.prune_tables, self.owner_questions.sweep, self.rulings.sweep,
-                     self.egress.sweep):
+                     self.prune_uploads, self.prune_tables, self.owner_questions.sweep, self.rulings.sweep):
             if not plugins and step.__name__ in self.PLUGIN_STEPS:
                 continue
             try:

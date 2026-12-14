@@ -59,8 +59,6 @@ TYPES = {
     "question_answered": "question_id, item (the ref it asked about), status (answered, failed, expired)",
     "owner_answered": "question_id, status (answered, dismissed, expired), answer (the owner's own text), "
                       "question",
-    "egress_decided": "request_id, target, status (granted, denied, expired), scope (once, task, always; null "
-                      "unless granted), expires (when the exception ends; null for always and when not granted)",
     "ruling_changed": "ruling_id, status (proposed, active, review, reopened, ended, declined), kind (muted, "
                       "delegated, done), subject, reason (why it was reopened or ended, when it was)",
     "caps_changed": "version, changes (what changed, in words: \"mail: send switched off\"; empty when only "
@@ -206,13 +204,6 @@ class Feed:
         if question["status"] == "answered":
             data["answer"] = question.get("answer")
         self.emit("owner_answered", [question["key_id"]], f"owner-question:{question['id']}", **data)
-
-    def egress_decided(self, request: dict) -> None:
-        """The owner decided the agent's request for network access (egress/service.py), or nobody did in
-        time (status expired)."""
-        self.emit("egress_decided", [request["key_id"]], f"egress-request:{request['id']}",
-                  request_id=request["id"], target=request["target"], status=request["status"],
-                  scope=request.get("scope"), expires=request.get("expires"))
 
     def _entries_by_key(self, entry_ids: list[int]) -> dict[int, list[int]]:
         out: dict[int, list[int]] = {}
@@ -432,8 +423,6 @@ class Feed:
             "SELECT q.id FROM questions q JOIN sessions s ON s.id=q.session_id WHERE s.task_id=?", (task_id,))]
         refs += [f"owner-question:{r['id']}" for r in self.db.all(
             "SELECT id FROM owner_questions WHERE task_id=?", (task_id,))]
-        refs += [f"egress-request:{r['id']}" for r in self.db.all(
-            "SELECT id FROM egress_requests WHERE task_id=?", (task_id,))]
         origin = None
         if task.get("source_ref") and str(task.get("origin") or "").startswith("trigger:"):
             row = self.db.one("SELECT MAX(id) AS id FROM events WHERE plugin IS NOT NULL AND ref=? AND ts<=?",
@@ -457,7 +446,6 @@ class Feed:
         sql = {"changeset": "SELECT COALESCE(c.task_id, s.task_id) AS t FROM changesets c "
                             "LEFT JOIN sessions s ON s.id=c.session_id WHERE c.id=?",
                "owner-question": "SELECT task_id AS t FROM owner_questions WHERE id=?",
-               "egress-request": "SELECT task_id AS t FROM egress_requests WHERE id=?",
                "question": "SELECT s.task_id AS t FROM questions q JOIN sessions s ON s.id=q.session_id "
                            "WHERE q.id=?"}.get(kind)
         if task is None and sql is not None and ident.isdigit():

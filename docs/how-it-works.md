@@ -9,8 +9,6 @@ Doorman is three things, plus one extra:
   agent key, which works only on the agent network and can be paused or revoked.
 - **Isolation.** Doorman runs in its own container, apart from the agent's. Each plugin runs as its own
   Linux user under Landlock and seccomp ([Plugin isolation](plugins.md#plugin-isolation)).
-- **Extra: network watch.** An optional egress proxy that is the agent's only way out
-  ([Network watch](network-watch.md)).
 
 ## What happens to a call
 
@@ -100,7 +98,7 @@ Other pushes that ask have buttons too:
 
 ## Stopping an agent
 
-**A paused key.** A honeytoken, or a tripped decoy key under network watch, pauses the agent's key: every
+**A paused key.** A honeytoken pauses the agent's key: every
 call answers `key_paused` until you resume it under More → Agents, with a passkey check. Sends it asked
 for before stay waiting, with a red warning on their cards.
 
@@ -152,8 +150,7 @@ everything since a point in time. Sent things are skipped: a sent mail can't be 
 
 Doorman lowers what an agent can do without you; it doesn't make an agent safe. Each optional part
 lists its own limits: the [injection guard](third-party-content.md#the-injection-guard),
-[spotlighting](third-party-content.md#spotlighting), [network watch](network-watch.md#what-it-doesnt-catch),
-the [reader/actor split](reader-actor.md#what-the-split-doesnt-do) and
+[spotlighting](third-party-content.md#spotlighting), the [reader/actor split](reader-actor.md#what-the-split-doesnt-do) and
 [plugin isolation](plugins.md#plugin-isolation).
 
 - **MCP, as a client:** remote servers only, tools only (no prompts or resources). **As a server**

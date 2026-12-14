@@ -9,7 +9,6 @@ dist/
 
 # Runtime data and secrets: never commit these
 data/
-!doorman/egress/data/
 deploy/data/
 deploy/egress-data/
 deploy/backups/

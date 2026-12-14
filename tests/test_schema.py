@@ -76,3 +76,29 @@ def test_a_database_from_a_newer_doorman_is_refused(tmp_path):
     config_path.write_text(yaml.safe_dump({"data_dir": str(tmp_path / "data")}))
     with pytest.raises(SystemExit, match="refusing to start: .*newer Doorman"):
         admin.main(["--config", str(config_path), "key", "list"])
+
+
+def test_the_network_watchs_tables_settings_and_notices_go(tmp_path):
+    """v13: the egress proxy is gone. A database that had it loses its tables, its settings (rules, proxy
+    token, decoy keys) and its open notices; the rest stays."""
+    path = tmp_path / "doorman.db"
+    Database(path).close()
+    old = sqlite3.connect(path)
+    for table in dbmod.EGRESS_TABLES:
+        old.execute(f"CREATE TABLE {table} (id INTEGER)")
+    old.executemany("INSERT INTO settings(key, value) VALUES(?, ?)",
+                    [("egress_settings", "{}"), ("egress_token_hash", "h"), ("egress_decoys", "{}"),
+                     ("guard_enabled", "1")])
+    old.executemany("INSERT INTO attention(kind, ref, title, created) VALUES(?, ?, ?, 'now')",
+                    [("egress_leak", "1", "Leak"), ("backup_old", "", "Backup")])
+    old.execute("PRAGMA user_version=12")
+    old.commit()
+    old.close()
+
+    database = Database(path)
+    assert database.version() == SCHEMA_VERSION
+    tables = {r[0] for r in database.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert not tables & set(dbmod.EGRESS_TABLES)
+    assert [r["key"] for r in database.all("SELECT key FROM settings ORDER BY key")] == ["guard_enabled"]
+    resolved = {r["kind"]: r["resolved"] for r in database.all("SELECT kind, resolved FROM attention")}
+    assert resolved["egress_leak"] is not None and resolved["backup_old"] is None

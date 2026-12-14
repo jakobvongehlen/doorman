@@ -9,15 +9,12 @@ task), which read with which parameters, how many items came back, and a short l
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
 from . import clock
 from .util import dumps, loads
 
-log = logging.getLogger("doorman.readlog")
 
 MAX_ITEMS = 30          # item labels kept per read
 LABEL_CHARS = 90
@@ -63,12 +60,8 @@ def summarize(data: Any) -> tuple[int, list[dict]]:
 
 
 class ReadLog:
-    def __init__(self, db, on_read: Callable[[dict, dict, str, Any], None] | None = None):
-        """`on_read(key, session, name, data)`: called after each read that returned data, with what came
-        back (the network watch fingerprints it, egress/service.py). It must be quick and must not raise
-        into the read: a failure there is logged, the read goes on."""
+    def __init__(self, db):
         self.db = db
-        self.on_read = on_read
 
     def add(self, key: dict, session: dict, name: str, params: dict, data: Any = None,
             status: str = "ok", error: str | None = None, trust: str | None = None,
@@ -84,11 +77,6 @@ class ReadLog:
             (clock.iso(), key.get("id"), key.get("name"), session.get("id"), session.get("task_id"), name,
              dumps({k: _short(v, PARAM_CHARS) if isinstance(v, str) else v for k, v in (params or {}).items()}),
              trust, count, dumps(items), status, _short(error, 300) if error else None))
-        if self.on_read is not None and status in ("ok", "unscanned") and data is not None:
-            try:
-                self.on_read(key, session, name, data)
-            except Exception:  # noqa: BLE001 - the read itself worked; the agent gets it either way
-                log.exception("on_read for %s", name)
 
     def list(self, task_id: int | None = None, key_id: int | None = None, before: int | None = None,
              limit: int = 100) -> list[dict]:

@@ -354,8 +354,8 @@ class Approvals:
         if not live:
             raise Denied("the agent that asked for it has no key any more; give it a new task instead", "invalid")
         if any(self.engine.auth.paused(k) for k in live):
-            raise Denied("the key of the agent that asked for this is paused (a honeytoken, a decoy key or a "
-                         "leak); resume it first if you trust it", "key_paused")
+            raise Denied("the key of the agent that asked for this is paused (a honeytoken); resume it first if "
+                         "you trust it", "key_paused")
         task_id = next((e["task_id"] for e in (self.engine.journal.get(i) for i in entry_ids) if e and e["task_id"]), None)
         for key_id, ids in live.items():
             self.engine.feed.emit("approval_ask_again", [key_id], f"approval:{approval_id}", approval_id=approval_id,

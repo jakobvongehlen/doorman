@@ -51,8 +51,6 @@ def caps_for(engine, key: dict, session: dict, off: dict | None = None) -> dict:
         "rulings": {"enabled": key["role"] != "reader", "needs_ok": engine.rulings.agent_needs_ok()},
         **({"reader": {"events_cursor": (engine.reader_status(key["id"]) or {}).get("events_cursor")}}
            if key["role"] == "reader" else {}),
-        # network watch: the agent's traffic goes through Doorman's proxy (doorman egress request, blocked)
-        "egress": {"enabled": engine.egress.enabled()},
         "uploads": {"max_mb": (engine.config.get("uploads") or {}).get("max_mb", 25)},
         "guard": {"enabled": engine.guard.enabled},
         "events": {"keep_days": engine.config.get("events_days", 7),

@@ -172,52 +172,6 @@ CREATE TABLE IF NOT EXISTS uploads (
 CREATE TABLE IF NOT EXISTS mcp_servers (
     instance TEXT PRIMARY KEY, url TEXT, title TEXT, version TEXT, auth TEXT, synced TEXT, error TEXT);
 
--- network watch (egress/service.py): what agents read, as fingerprints (egress_prints.hash, from
--- egress.fingerprint), so the proxy's leak check can tell Doorman's data in a request without seeing it
--- (digest: a hash of the text, so reading the same thing again adds nothing; key_id NULL: a trigger's task)
-CREATE TABLE IF NOT EXISTS egress_sources (
-    id INTEGER PRIMARY KEY, key_id INTEGER, task_id INTEGER, ts TEXT, name TEXT, label TEXT, digest TEXT);
-CREATE INDEX IF NOT EXISTS egress_sources_ts ON egress_sources(ts);
-CREATE TABLE IF NOT EXISTS egress_prints (hash INTEGER, source_id INTEGER);
-CREATE INDEX IF NOT EXISTS egress_prints_hash ON egress_prints(hash);
-CREATE INDEX IF NOT EXISTS egress_prints_source ON egress_prints(source_id);
-
--- every connection the proxy saw, as it reported it (leak and process are JSON)
-CREATE TABLE IF NOT EXISTS egress_log (
-    id INTEGER PRIMARY KEY, ts TEXT, client_ip TEXT, key_id INTEGER, task_id INTEGER, kind TEXT, host TEXT,
-    ip TEXT, port INTEGER, method TEXT, path TEXT, status INTEGER, bytes_up INTEGER, bytes_down INTEGER,
-    decision TEXT, rule TEXT, detail TEXT, leak TEXT, process TEXT, duration_ms INTEGER, scanned INTEGER);
-CREATE INDEX IF NOT EXISTS egress_log_ts ON egress_log(ts);
-CREATE INDEX IF NOT EXISTS egress_log_key ON egress_log(key_id);
-CREATE INDEX IF NOT EXISTS egress_log_task ON egress_log(task_id);
-
--- an agent asks for network access (doorman egress request): status open, granted, denied or expired; scope
--- once, task or always once granted
-CREATE TABLE IF NOT EXISTS egress_requests (
-    id INTEGER PRIMARY KEY, key_id INTEGER, session_id TEXT, task_id INTEGER, target TEXT, reason TEXT,
-    status TEXT, scope TEXT, created TEXT, expires TEXT, decided TEXT);
-CREATE INDEX IF NOT EXISTS egress_requests_status ON egress_requests(status);
-
--- the owner's exceptions: "Allow once" (an hour) and "For this task" (until the task ends, at most a day)
-CREATE TABLE IF NOT EXISTS egress_exemptions (
-    id INTEGER PRIMARY KEY, target TEXT, scope TEXT, task_id INTEGER, key_id INTEGER, request_id INTEGER,
-    created TEXT, expires TEXT);
-
--- the agent's tool calls as its hooks report them (doorman activity): what ties a connection to a call
-CREATE TABLE IF NOT EXISTS agent_activity (
-    id INTEGER PRIMARY KEY, key_id INTEGER, session_id TEXT, task_id INTEGER, call_id TEXT, tool TEXT,
-    summary TEXT, started TEXT, ended TEXT, status TEXT);
-CREATE INDEX IF NOT EXISTS agent_activity_key ON agent_activity(key_id, started);
-
--- which agent keys called Doorman from which address, and when last: the proxy knows a connection only by its
--- source IP (kept a day)
-CREATE TABLE IF NOT EXISTS agent_addresses (ip TEXT, key_id INTEGER, seen TEXT, PRIMARY KEY(ip, key_id));
-
--- the API keys seen on requests to model providers (no_scan hosts), as the proxy's hash of the header: a
--- second one for a host may be someone else's account
-CREATE TABLE IF NOT EXISTS egress_model_keys (
-    host TEXT, auth_hash TEXT, first_seen TEXT, last_seen TEXT, count INTEGER, PRIMARY KEY(host, auth_hash));
-
 CREATE TABLE IF NOT EXISTS mcp_tools (
     instance TEXT, name TEXT, spec TEXT, hint_read INTEGER, first_read INTEGER, treat_as TEXT,
     allowed INTEGER DEFAULT 0, first_seen TEXT, initial INTEGER DEFAULT 0, removed TEXT,
@@ -264,8 +218,15 @@ def _v3(conn: sqlite3.Connection) -> None:
     add_column(conn, "tasks", "key_id", "INTEGER")
 
 
+def _has_table(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+
+
 def _v4(conn: sqlite3.Connection) -> None:
-    # network watch: a read's digest (re-reads add nothing), and an address can belong to several keys
+    # network watch: a read's digest (re-reads add nothing), and an address can belong to several keys.
+    # The network watch is gone (_v13): a database made since has neither table, and nothing to do here.
+    if not _has_table(conn, "egress_sources"):
+        return
     add_column(conn, "egress_sources", "digest", "TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS egress_sources_digest ON egress_sources(digest)")
     pk = [row[1] for row in conn.execute("PRAGMA table_info(agent_addresses)") if row[5]]
@@ -357,6 +318,21 @@ def _v12(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM settings WHERE key=?", (row["key"],))
 
 
+# what the network watch (the egress proxy, removed) kept: its tables, its settings (rules, proxy token, decoy
+# keys, quarantine) and its open Needs attention entries
+EGRESS_TABLES = ("egress_sources", "egress_prints", "egress_log", "egress_requests", "egress_exemptions",
+                 "agent_activity", "agent_addresses", "egress_model_keys")
+
+
+def _v13(conn: sqlite3.Connection) -> None:
+    # the network watch is gone: its proxy raised more false alarms than it caught. What it kept goes with it.
+    for table in EGRESS_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.execute(r"DELETE FROM settings WHERE key LIKE 'egress\_%' ESCAPE '\'")
+    conn.execute(r"UPDATE attention SET resolved=? WHERE resolved IS NULL AND kind LIKE 'egress\_%' ESCAPE '\'",
+                 (clock.iso(),))
+
+
 # Schema versions, in order: MIGRATIONS[n] brings a database from version n to n + 1 (PRAGMA user_version).
 # Append to the end; never change or reorder an entry that shipped. SCHEMA above runs first on every start,
 # so a new table can simply go there (CREATE TABLE IF NOT EXISTS). A change to an existing table (a column,
@@ -375,6 +351,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _v10,  # network watch: the leak check tells and lets through, unless the owner chose blocking in the app
     _v11,  # the injection guard became opt-in: an install that had it on keeps it on
     _v12,  # a dismissed job failure becomes a hidden problem of its plugin
+    _v13,  # the network watch is removed: its tables, settings and open notices go
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 

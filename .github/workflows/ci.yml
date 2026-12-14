@@ -49,20 +49,6 @@ jobs:
       - run: pip install -e ".[all,test]"
       - run: python -m pytest -n 4 -m "not slow"
 
-  proxy:
-    name: Network watch proxy
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install what the proxy's image gets, and pytest
-        run: |
-          pip install --require-hashes -r deploy/egress/requirements.lock
-          pip install pytest
-      - run: python -m pytest deploy/egress/tests
-
   images:
     name: Docker images
     runs-on: ubuntu-24.04
@@ -72,8 +58,6 @@ jobs:
         run: |
           docker build -f deploy/Dockerfile -t doorman .
           docker build -f deploy/reader.Dockerfile -t doorman-reader .
-          docker build -f deploy/egress/Dockerfile -t doorman-egress .
-          docker build -f deploy/egress/observer.Dockerfile -t doorman-observer .
           docker build -t doorman-whatsapp sidecars/whatsapp
       - name: Every plugin loads with the image's packages
         run: docker run --rm doorman doorman-admin plugins check

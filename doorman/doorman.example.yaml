@@ -127,40 +127,6 @@ extract:                             # text from attachments and files, in a loc
   idle_minutes: 10                   # the extractor (~600 MB with OCR loaded) stops after this
   memory_mb: 2048                    # its address space (virtual, so above what it uses); 0: no cap
 
-# Optional: network watch, an egress proxy in front of the agent's container (docs/network-watch.md;
-# deploy/compose.egress.yaml). Nothing below does anything until you set the proxy up in the app
-# (More > Network), which makes its token. Every setting is in the app too.
-egress:
-  match_hours: 24                    # what an agent read is remembered this long for the leak check
-  note_chars: 40                     # a request carrying this much of it is marked in the log
-  leak_chars: 200                    # this much is a leak: you get a push and a Needs attention entry
-  leak_action: alert                 # alert: the request goes out | block: it doesn't, and the agent's key is
-                                     # paused until you resume it. Either way you are told.
-  log_days: 30
-  large_upload_mb: 5                 # an upload this big to a host never seen before: a push
-  nonweb: log                        # log | block: connections that aren't web traffic (SSH, mail, databases)
-  web_ports: [80, 443, 8080, 8443]
-  categories:                        # blocked by default; each can be switched off
-    exfil_upload: true               # uploads to paste, webhook and tunnel services
-    risky_tlds: true                 # domains often used for abuse (.zip, .top, ...)
-    countries: true                  # addresses in the countries below (DB-IP's free database)
-    bare_ip_nonweb: true             # non-web connections to an IP address no name lookup led to
-    dns_tunnel: true                 # names that look like data hidden in DNS
-  countries: [RU, BY, KP, IR]
-  when_doorman_down: allow           # allow | block: requests the proxy can't have checked
-  unscanned: allow                   # allow | block: an upload too large to check, to a host not allowed
-  no_scan: [api.anthropic.com, api.openai.com, openrouter.ai, inference-api.nousresearch.com,
-            generativelanguage.googleapis.com, api.deepseek.com, api.mistral.ai, api.groq.com,
-            api.together.xyz, api.fireworks.ai, api.x.ai, api.cohere.com]
-                                     # model providers get everything by design: exact API hosts only, never a
-                                     # cloud's whole domain (a bucket there is a drop box); the API keys used
-                                     # with them are listed in the app, a second one is pushed
-  allow: []                          # host, *.host, IP or network, optional :port
-  deny: []
-  passthrough: []                    # TLS not opened (programs that pin certificates): logged, not read
-  risky_tlds: null                   # null: the built-in list (doorman/egress/data/)
-  exfil_hosts: null
-
 uploads:                             # files an agent made, to attach as upload:<sha256>
   max_mb: 25
   keep_days: 7                       # deleted after this many days without use

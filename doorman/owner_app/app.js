@@ -1614,8 +1614,8 @@ screens.rulings = async () => {
 
 // ------------------------------------------------ an agent's question (doorman ask-owner)
 
-// The push for a question opens #/inbox/question/<id>, a network request's #/inbox/network/<id>, a
-// changeset's #/changesets/<id>, a held-back item's #/quarantine/<id>. Once it is answered here, dismissed
+// The push for a question opens #/inbox/question/<id>, a changeset's #/changesets/<id>, a held-back
+// item's #/quarantine/<id>. Once it is answered here, dismissed
 // or gone, its push (and its buttons) leaves the tray: `done(id)` says which.
 async function clearQuestionPushes(done, kind = "question") {
   try {
@@ -1685,65 +1685,6 @@ function questionCard(q) {
     h("label", { class: "field own" }, h("span", { class: "label" }, options.length ? "Or answer in your own words" : "Your answer"), field,
       h("span", { class: "hint", id: `answer-hint-${q.id}` }, "An address you type here counts as yours, as in a task you write: no new-recipient warning for it.")),
     h("div", { class: "actions split" }, drop, send));
-  return card;
-}
-
-// ------------------------------------------------ an agent asks for network access (doorman egress request)
-
-// What each answer lets through. "Always" puts the target on the allow list for every agent, so it takes a
-// passkey check like adding to the trust list; the other three are a tap.
-const NETWORK_DONE = {
-  once: (r) => `Allowed ${r.target} for an hour.`,
-  task: (r) => `Allowed ${r.target} until task ${r.task.id} ends.`,
-  always: (r) => `${r.target} is on your allow list now.`,
-  deny: (r) => `Denied. The agent hears it can't reach ${r.target}.`,
-};
-
-// The proxy blocked something and the agent asks to get through. The target is the stakes, so it leads;
-// the reason is the agent's own words, in a white block like a question's; what it read lately says what
-// it could take along.
-function networkCard(r) {
-  let card = null;
-  let busy = false;
-  const name = r.agent || "Your agent";
-  const soon = expirySoon(r.expires);
-  const task = r.task ? { task_id: r.task.id, task_text: r.task.text, task_origin: r.task.origin, task_trusted: r.task.trusted } : {};
-
-  const decide = (control, decision) => {
-    if (busy) return;
-    busy = true;
-    const call = decision === "always" ? sensitive : api;
-    act(control, () => call("POST", `/owner/egress/requests/${r.id}/decide`, { decision }).catch((err) => {
-      if (err.code === "not_found" || /already|meanwhile/.test(err.reason || "")) return { gone: sentence(err.reason || "This request is closed already") };
-      throw err;
-    }), (out) => {
-      clearQuestionPushes((id) => id === r.id, "network");
-      if (out.gone) toast(out.gone, "info");
-      else toast(NETWORK_DONE[decision](r));
-      dismiss(card, decision === "deny" ? "denied" : "done");
-    }).finally(() => { busy = false; });
-  };
-  const button = (decision, label, hint, cls = "") => {
-    const b = h("button", { type: "button", class: cls, "data-needs-net": "1", disabled: offline },
-      hint ? [h("span", {}, label), h("span", { class: "hint" }, hint)] : label);
-    b.onclick = () => decide(b, decision);
-    return b;
-  };
-
-  const blocked = r.blocked ? h("p", { class: "net-line" }, h("b", {}, `Blocked ${clock(r.blocked.ts)}`), ` · ${sentence(r.blocked.detail)}`) : null;
-  card = h("article", { class: "approval question network", "aria-label": `${name} asks for network access to ${r.target}` },
-    h("div", { class: "who" }, avatar(name), h("div", { class: "grow" },
-      h("h2", { tabindex: "-1" }, h("span", { class: "lead" }, `${name} asks for network access to`), h("span", { class: "target mono" }, r.target)),
-      h("p", { class: "meta" }, `Asked ${relative(r.asked)}${soon ? ` · ${soon.toLowerCase()}` : ""}`))),
-    h("div", { class: "asked" }, h("span", { class: "label" }, "The agent says"), r.reason),
-    blocked,
-    r.reads ? h("p", { class: "net-line" }, h("b", {}, "It read"), ` ${r.reads.replace(/^read /, "")}`) : null,
-    taskLine(task),
-    h("div", { class: "options", role: "group", "aria-label": "Allow for longer" },
-      r.task ? button("task", "For this task", `Until task ${r.task.id} ends`) : null,
-      button("always", "Always", "Adds it to your allow list, for every agent")),
-    h("div", { class: "actions split" }, button("deny", "Deny"), button("once", "Allow once", null, "primary")),
-    h("span", { class: "final" }, "Allow once lets it through for an hour."));
   return card;
 }
 
@@ -1827,7 +1768,7 @@ async function revokeAllKeys(button, ask = true) {
 }
 
 const inboxCount = (d) => d.approvals.length + d.changesets.length + (d.attention || []).length
-  + (d.questions || []).length + (d.network || []).length + (d.rulings || []).length;
+  + (d.questions || []).length + (d.rulings || []).length;
 
 // A new Doorman's Inbox, until the first agent key exists: the two things to do, where "Nothing waiting for
 // you" would stand. The key can come first; a connected plugin only ticks its line.
@@ -1845,46 +1786,37 @@ function firstSteps(steps) {
     { note: "Two steps until your agent works through Doorman. What it wants to send then shows up here." });
 }
 
-// #/inbox/question/<id> (a question's push) or #/inbox/network/<id> (a network request's): that one comes
-// first, above the oldest send.
+// #/inbox/question/<id> (a question's push): that one comes first, above the oldest send.
 screens.inbox = async (...args) => {
   const data = await api("GET", "/owner/inbox");
   seenWaiting = waitingKey(data);  // the Inbox watch has nothing new to show until this changes
   const attention = data.attention || [];
   const questions = data.questions || [];
-  const network = data.network || [];
   setBadge(inboxCount(data));
   const changes = data.approvals.filter(undoable).length, sends = data.approvals.length - changes;
   const waiting = [sends ? plural(sends, "send", "sends") : null, changes ? plural(changes, "change", "changes") : null,
     data.changesets.length ? plural(data.changesets.length, "changeset", "changesets") : null,
     questions.length ? plural(questions.length, "question", "questions") : null,
-    network.length ? plural(network.length, "network request", "network requests") : null,
     (data.rulings || []).length ? plural(data.rulings.length, "ruling", "rulings") : null].filter(Boolean);
   clearPushes(null, new Set(data.approvals.map((a) => a.id)));  // decided elsewhere or expired: out of the tray
   const open = new Set(questions.map((q) => q.id));
-  const openNet = new Set(network.map((r) => r.id));
   clearQuestionPushes((id) => !open.has(id));
-  clearQuestionPushes((id) => !openNet.has(id), "network");
   const openSets = new Set(data.changesets.map((c) => c.id));
   clearQuestionPushes((id) => !openSets.has(id), "changesets");
-  const target = args[0] === "question" && open.has(Number(args[1])) ? ["question", Number(args[1])]
-    : args[0] === "network" && openNet.has(Number(args[1])) ? ["network", Number(args[1])] : null;
-  const first_ = (kind) => (a, b) => (target && target[0] === kind ? (b.id === target[1]) - (a.id === target[1]) : 0) || a.id - b.id;
-  const asked = [...questions].sort(first_("question")).map(questionCard);
-  const netCards = [...network].sort(first_("network")).map(networkCard);
+  const target = args[0] === "question" && open.has(Number(args[1])) ? Number(args[1]) : null;
+  const asked = [...questions].sort((a, b) => (target !== null ? (b.id === target) - (a.id === target) : 0) || a.id - b.id).map(questionCard);
   const queue = [...data.approvals].sort((a, b) => a.id - b.id);
   const [first, ...rest] = queue;
   const out = [head("Inbox", waiting.length ? `${[waiting.slice(0, -1).join(", "), waiting[waiting.length - 1]].filter(Boolean).join(" and ")} waiting for you` : null, stopButton())];
   if (data.first_steps) out.push(firstSteps(data.first_steps));  // on top: without an agent only notices can wait
-  // the one a push opened goes on top, its kind with it; the rest follow the oldest send
-  const shown = target && target[0] === "network" ? [netCards, asked] : [asked, netCards];
-  const cards = shown.flat().length ? h("div", { class: "questions" }, shown) : null;
-  if (target) {  // from its push: on top, with the focus on it for a screen reader
+  // the one a push opened goes on top; otherwise the questions follow the oldest send
+  const cards = asked.length ? h("div", { class: "questions" }, asked) : null;
+  if (target !== null) {  // from its push: on top, with the focus on it for a screen reader
     out.push(cards);
-    requestAnimationFrame(() => { const at = shown[0][0].querySelector("h2"); if (at.isConnected) at.focus({ preventScroll: true }); });
+    requestAnimationFrame(() => { const at = asked[0].querySelector("h2"); if (at.isConnected) at.focus({ preventScroll: true }); });
   }
   if (first) out.push(approvalCard(first));
-  if (!target) out.push(cards);
+  if (target === null) out.push(cards);
   const groups = bursts(queue);
   const grouped = new Set(groups.flat().map((a) => a.id));
   if (rest.length) out.push(section("Also waiting", h("div", { class: "waiting" }, groups.map(burstRow), rest.map((a) => waitRow(a, grouped.has(a.id))))));
@@ -2408,9 +2340,8 @@ function closeButton(task) {
 // One task: what was asked, how it ended, what is still waiting for you, and everything it did, with a way back.
 screens.task = async (id) => {
   // the feed's part is extra: the task screen still opens without it
-  const [d, told, net] = await Promise.all([api("GET", `/owner/tasks/${id}`),
-    api("GET", `/owner/events?task_id=${encodeURIComponent(id)}&limit=${TASK_EVENTS}`).catch(() => null),
-    api("GET", `/owner/egress/log?task_id=${encodeURIComponent(id)}&limit=${TASK_NET}`).catch(() => null)]);
+  const [d, told] = await Promise.all([api("GET", `/owner/tasks/${id}`),
+    api("GET", `/owner/events?task_id=${encodeURIComponent(id)}&limit=${TASK_EVENTS}`).catch(() => null)]);
   const t = d.task;
   const open = ["pending", "claimed"].includes(t.status);
   const what = h("div", { class: "surface pad-4" },
@@ -2429,32 +2360,8 @@ screens.task = async (id) => {
       d.revertable ? revertTaskButton(t, "Revert this task") : null),
     h("ol", { class: `timeline${d.entries.some((e) => e.revertable) ? " has-revert" : ""}` }, d.entries.map(commitRow)))
     : h("div", { class: "empty compact" }, h("p", {}, open ? "Nothing changed or sent for it yet." : "It changed and sent nothing."));
-  return [topbar(`Task ${t.id}`, "#/tasks"), head(`Task ${t.id}`), what, waiting, did, taskNetwork(net && net.rows), taskEvents(told, t.id)];
+  return [topbar(`Task ${t.id}`, "#/tasks"), head(`Task ${t.id}`), what, waiting, did, taskEvents(told, t.id)];
 };
-
-// What the agent sent to the internet for this task (network watch), under the tool call that did it;
-// connections while no call ran come last, under "Outside tool calls".
-const TASK_NET = 200;
-function taskNetwork(rows) {
-  if (!rows || !rows.length) return null;
-  const groups = new Map();
-  for (const r of rows) {
-    const k = r.call ? `call:${r.call.id}` : "outside";
-    if (!groups.has(k)) groups.set(k, { call: r.call || null, rows: [] });
-    groups.get(k).rows.push(r);
-  }
-  const ordered = [...groups.values()].sort((a, b) => !a.call - !b.call);  // calls first, newest first
-  const blocked = rows.filter((r) => r.decision === "deny").length;
-  return h("section", { class: "group" },
-    h("div", { class: "group-head" }, h("div", { class: "grow" }, h("h2", {}, "Network"),
-      h("p", { class: "meta" }, `${rows.length >= TASK_NET ? `The newest ${rows.length}` : plural(rows.length, "connection", "connections")}${blocked ? ` · ${blocked} blocked` : ""} · newest first`)),
-      h("a", { class: "more-link", href: "#/network" }, "All", icon("chev", "sm"))),
-    h("div", { class: "stack" }, ordered.map((g) => h("div", { class: "list" },
-      h("div", { class: "net-call" }, g.call
-        ? [h("span", { class: "tname" }, g.call.tool), g.call.summary ? h("span", { class: "summary" }, g.call.summary) : null]
-        : h("span", { class: "tname plain" }, "Outside tool calls")),
-      g.rows.map((r) => netRow(r, !!g.call))))));
-}
 
 // What the agent was told about this task, from the feed: the event a trigger made it from, the task
 // itself, your decisions on its sends and their results. Compact; the rest of the feed is a tap away.
@@ -3895,7 +3802,6 @@ screens.more = async () => {
   const guard = await api("GET", "/owner/guard").catch(() => null);
   const semantic = await api("GET", "/owner/semantic").catch(() => null);
   const plugins = await api("GET", "/owner/plugins").catch(() => null);  // the events a trigger can start from
-  const egress = await api("GET", "/owner/egress").catch(() => null);
 
   // status
   const statusRow = section("Status", h("div", { class: "list" },
@@ -4028,13 +3934,6 @@ screens.more = async () => {
               : guard.state === "off" ? "Off. Optional: scans third-party text before agents get it"
                 : `${(GUARD_STATE[guard.state] || [guard.state])[0]}: nothing is scanned`)),
       guard && guard.state !== "ready" ? h("span", { class: `status ${(GUARD_STATE[guard.state] || ["", "quiet"])[1]}` }, (GUARD_STATE[guard.state] || [guard.state])[0]) : null,
-      icon("chev")),
-    h("a", { class: "row-item link-row", href: "#/network" }, icon(egress && egress.enabled && egress.status.seen && !egress.status.up ? "warn" : "globe"),
-      h("div", { class: "grow" }, h("div", { class: "primary-text" }, "Network"),
-        h("div", { class: "secondary-text" }, !egress ? "What the agent sends to the internet"
-          : !egress.enabled ? "Not set up. The agent reaches the internet unwatched."
-            : `${proxyLine(egress.status)} · today ${plural(egress.counts.today, "connection", "connections")}, ${egress.counts.blocked_today} blocked`)),
-      egress && egress.enabled && !egress.status.up ? h("span", { class: `status ${proxyState(egress.status)[1]}` }, proxyState(egress.status)[0]) : null,
       icon("chev"))));
 
   const searchRow = section("Search", h("div", { class: "list" },
@@ -4096,7 +3995,7 @@ const WATCHED_SCREENS = ["inbox", "approvals", "review", "changesets"];
 let watchTimer = null;
 let seenWaiting = null;  // what waited when the screen was last fetched for it
 const waitingKey = (d) => JSON.stringify([d.approvals.map((a) => [a.id, a.payload_hash]).sort(), d.changesets.map((c) => c.id).sort(),
-  (d.questions || []).map((q) => q.id), (d.network || []).map((r) => r.id), (d.attention || []).map((a) => [a.id, a.count]),
+  (d.questions || []).map((q) => q.id), (d.attention || []).map((a) => [a.id, a.count]),
   (d.rulings || []).map((r) => [r.id, r.status]), !!d.first_steps]);
 const screenName = () => (location.hash || "#/inbox").split("/")[1] || "inbox";
 
@@ -4311,12 +4210,7 @@ screens.quarantine = async (id) => {
       h("div", { class: "pad actions" }, q.status === "released" ? null : release, q.status === "kept" ? null : keep)))];
 };
 
-// ---------------------------------------------------------------- network watch (the egress proxy)
-
-// The proxy in words: running, quiet for over five minutes, or never heard from.
-const proxyState = (st) => (st.up ? ["Running", "ok"] : st.seen ? ["Not responding", "warn"] : ["Not seen yet", "quiet"]);
-const proxyLine = (st) => (st.seen ? `Proxy last seen ${relative(st.seen)}` : "Proxy not seen yet");
-
+// A size in words: 950 B, 4.2 kB, 31 MB.
 function byteWords(n) {
   if (n === null || n === undefined) return "0 B";
   if (n < 1000) return `${n} B`;
@@ -4324,336 +4218,7 @@ function byteWords(n) {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${unit}`;
 }
 
-const isLeak = (r) => !!r.leak || ["leak", "honeytoken"].includes(r.rule);
-const ranWords = (r) => (r.call ? [r.call.tool, r.call.summary].filter(Boolean).join(" · ")
-  : r.process ? r.process.cmdline || r.process.exe || "—" : "—");
-// Why a connection was blocked, when the proxy sent its rule without a sentence of its own.
-const RULE_WORDS = {
-  deny_list: "it's on your block list", dns_tunnel: "the name looks like data hidden in DNS",
-  countries: "the address is in a country on your list", risky_tlds: "the domain is on the list of ones often used for abuse",
-  exfil_upload: "uploads to paste, webhook and tunnel sites are blocked", bare_ip_nonweb: "a non-web connection to a bare IP address",
-  nonweb_block: "only web traffic is allowed", leak: "it carried what the agent read through Doorman",
-  honeytoken: "it carried protected content (a honeytoken)", doorman_down: "Doorman couldn't check it",
-  private: "a private or local address", tls_failed: "the program refused the proxy's certificate", error: "the connection failed",
-  raw_on_web_port: "not web traffic on a web port", unscanned: "the upload was too large to check",
-  upgrade: "an unknown protocol switch", quarantine: "this agent is stopped: it touched the decoy keys",
-};
-const REQUEST_KIND = { dns: "Name lookup", tcp: "Connection, not web", tls_failed: "Refused the proxy's certificate" };
-
-// One connection: where to, what it asked, what ran it, how much went each way and what the rules did.
-// inCall: on the task screen, under the tool call that made it, which isn't repeated.
-function netRow(r, inCall = false) {
-  const blocked = r.decision === "deny";
-  const where = `${r.host || r.ip || "Unknown host"}${r.port && r.kind !== "dns" ? `:${r.port}` : ""}`;
-  const request = REQUEST_KIND[r.kind] || [r.method, r.path].filter(Boolean).join(" ") || null;
-  const leak = r.leak ? `About ${r.leak.chars} characters of what the agent read${(r.leak.sources || []).length ? `: ${r.leak.sources.join(", ")}` : ""}.` : null;
-  return h("div", { class: "net-row" },
-    h("div", { class: "line1" }, h("span", { class: "where" }, where),
-      h("span", { class: "tags" }, isLeak(r) ? h("span", { class: "tag send" }, icon("warn", "sm"), "Leak") : null,
-        h("span", { class: `tag ${blocked ? "danger" : "off"}` }, blocked ? "Blocked" : "Allowed"))),
-    request ? h("div", { class: "req" }, request) : null,
-    inCall ? null : h("div", { class: "ran" }, ranWords(r)),
-    blocked && !leak && (r.detail || RULE_WORDS[r.rule]) ? h("p", { class: "why" }, sentence(r.detail || RULE_WORDS[r.rule])) : null,
-    leak ? h("p", { class: "why" }, leak) : null,
-    h("p", { class: "meta num" }, `${clock(r.ts)} · ↑ ${byteWords(r.bytes_up)} ↓ ${byteWords(r.bytes_down)}`,
-      r.outside_call ? [" · ", h("span", { class: "look" }, icon("warn", "sm"), "No tool call running")] : null));
-}
-
-// Newest first, under a heading per day.
-function netLog(rows) {
-  const out = [];
-  let last = null;
-  for (const r of rows) {
-    const d = (r.ts || "").slice(0, 10);
-    if (!last || last.day !== d) {
-      last = { day: d, list: h("div", { class: "list" }) };
-      out.push(h("section", { class: "group" }, h("div", { class: "group-head" }, h("h2", {}, day(d))), last.list));
-    }
-    last.list.append(netRow(r));
-  }
-  return out;
-}
-
-// The proxy's token: shown once, with the line for deploy/.env. A new one replaces the old.
-async function proxyToken(button) {
-  act(button, () => sensitive("POST", "/owner/egress/token"), async (out) => {
-    await sheet({ title: "Token for the proxy", cancel: "Done",
-      body: [warnRow("The token is shown only now. Copy it before you close this."),
-        h("p", {}, "Put this line in deploy/.env next to Doorman, with COMPOSE_FILE set to compose.yaml:compose.egress.yaml and your agent's file (compose.hermes.yaml for Hermes), then start the proxy and the agent behind it: docker compose up -d."),
-        copyBlock("For deploy/.env", `DOORMAN_EGRESS_TOKEN=${out.token}`)] });
-    route();
-  });
-}
-
-const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
-const sameList = (a, b) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
-const numberWords = (n) => Number(n).toLocaleString();
-
-// The owner's rules, as one form with one Save: switches, lists one per line, numbers.
-function networkForm(s, builtIn) {
-  const keep = (k) => `egress:${k}`;
-  const cats = s.categories || {};
-  const tlds = s.risky_tlds || builtIn.risky_tlds;
-  const hosts = s.exfil_hosts || builtIn.exfil_hosts;
-  const countries = h("input", { type: "text", value: s.countries.join(", "), autocapitalize: "characters", spellcheck: "false",
-    "aria-label": "Country codes", "data-keep": keep("countries") });
-  const listField = (key, label, hint, value, rows = 4) => {
-    const area = h("textarea", { rows, autocapitalize: "off", spellcheck: "false", class: "mono-area", "data-keep": keep(key) }, value.join("\n"));
-    return { area, row: h("label", { class: "field" }, h("span", { class: "label" }, label), area, hint ? h("span", { class: "hint" }, hint) : null) };
-  };
-  const tldList = listField("risky_tlds", "Domains on the list", "One per line, without the dot. Empty the field to block none.", tlds, 6);
-  const hostList = listField("exfil_hosts", "Sites on the list", "One per line. A site covers its subdomains.", hosts, 6);
-  const sw = (key, checked, label, hint) => localSwitch(checked, label, hint, keep(key));
-  const switches = {
-    exfil_upload: sw("exfil_upload", cats.exfil_upload !== false, "Uploads to paste, webhook and tunnel sites", "Reading from them still works."),
-    risky_tlds: sw("risky_tlds", cats.risky_tlds !== false, `Domains often used for abuse (${tlds.slice(0, 2).map((t) => `.${t}`).join(", ")}, …)`, null),
-    countries: sw("countries", cats.countries !== false, `Countries: ${s.countries.join(", ") || "none"}`, "Where an address is, from a free country database the proxy keeps."),
-    bare_ip_nonweb: sw("bare_ip_nonweb", cats.bare_ip_nonweb !== false, "Non-web connections to bare IP addresses", "When no name lookup led to the address."),
-    dns_tunnel: sw("dns_tunnel", cats.dns_tunnel !== false, "Data hidden in DNS lookups", "Names too long or too random to be a real site."),
-  };
-  const countryLabel = switches.countries.row.querySelector(".grow > span");
-  countries.addEventListener("input", () => {
-    countryLabel.textContent = `Countries: ${countries.value.split(/[\s,]+/).filter(Boolean).join(", ").toUpperCase() || "none"}`;
-  });
-
-  const nonweb = sw("nonweb", s.nonweb === "block", "Block connections that aren't web traffic",
-    `Web is ports ${s.web_ports.join(", ")}. Off: other connections are logged and let through.`);
-  const down = sw("when_doorman_down", s.when_doorman_down === "block", "Block what can't be checked while Doorman is down",
-    "Off: a request Doorman couldn't check goes out unchecked. On: it doesn't, so the agent can't send anything while Doorman is down or busy.");
-  const unscanned = sw("unscanned", (s.unscanned || "block") === "block", "Block uploads too large to check",
-    "Too big for the proxy to read through, to a site not on your allow list. Off: they're let through unchecked.");
-  const own = {
-    allow: listField("allow", "Always allow", "Let through before any rule above.", s.allow),
-    deny: listField("deny", "Always block", "Blocked even when a rule would let it through.", s.deny),
-    no_scan: listField("no_scan", "Not checked for your data", "Your model provider, for example: the agent sends it what it read all the time.", s.no_scan),
-    passthrough: listField("passthrough", "Left unopened", "For apps that refuse the proxy's certificate. Nothing in them is checked.", s.passthrough),
-  };
-  const leakBlock = sw("leak_action", s.leak_action === "block", "Block requests that carry what the agent read",
-    "Off: they go out and you're told. On: they don't, the agent's key is paused until you resume it, and you're told each time.");
-  const num = (key, label, unit, hint) => {
-    const input = h("input", { type: "number", inputmode: "numeric", value: String(s[key]), class: "num", "data-keep": keep(key), "aria-label": label });
-    return { input, row: h("label", { class: "field" }, h("span", { class: "label" }, label),
-      h("span", { class: "with-unit" }, input, h("span", { class: "meta" }, unit)), hint ? h("span", { class: "hint" }, hint) : null) };
-  };
-  const nums = {
-    leak_chars: num("leak_chars", "A leak from", "characters", "Of text the agent read through Doorman, found in one request."),
-    note_chars: num("note_chars", "Noted in the log from", "characters", null),
-    match_hours: num("match_hours", "Remember what it read for", "hours", null),
-    large_upload_mb: num("large_upload_mb", "Tell me about uploads to a new site from", "MB", "0 turns this off."),
-    log_days: num("log_days", "Keep the log for", "days", null),
-  };
-
-  const tldsOut = () => { const t = lines(tldList.area.value).map((x) => x.replace(/^\./, "").toLowerCase()); return sameList(t, builtIn.risky_tlds) ? null : t; };
-  const hostsOut = () => { const t = lines(hostList.area.value).map((x) => x.toLowerCase()); return sameList(t, builtIn.exfil_hosts) ? null : t; };
-  const read = () => ({
-    categories: Object.fromEntries(Object.entries(switches).map(([k, v]) => [k, v.box.checked])),
-    countries: countries.value.split(/[\s,]+/).filter(Boolean).map((c) => c.toUpperCase()),
-    risky_tlds: tldsOut(), exfil_hosts: hostsOut(),
-    nonweb: nonweb.box.checked ? "block" : "log", when_doorman_down: down.box.checked ? "block" : "allow",
-    unscanned: unscanned.box.checked ? "block" : "allow",
-    ...Object.fromEntries(Object.entries(own).map(([k, v]) => [k, lines(v.area.value)])),
-    leak_action: leakBlock.box.checked ? "block" : "alert",
-    ...Object.fromEntries(Object.entries(nums).map(([k, v]) => [k, v.input.value === "" ? s[k] : Number(v.input.value)])),
-  });
-  const saved = JSON.stringify(read());
-
-  const save = h("button", { class: "primary", type: "button" }, "Save");
-  const discard = h("button", { class: "quiet plain", type: "button" }, "Undo changes");
-  const bar = h("div", { class: "save-bar", hidden: true, role: "group", "aria-label": "Unsaved changes" },
-    h("span", { class: "grow meta" }, "Not saved yet"), discard, save);
-  const form = h("div", { class: "net-form" },
-    section("Blocked by default", h("div", { class: "list" },
-      switches.exfil_upload.row,
-      disclose(`Sites on the list: ${hosts.length}`, hostList.row, { keep: keep("hosts-open") }),
-      switches.risky_tlds.row,
-      disclose(`Domains on the list: ${tlds.length}`, tldList.row, { keep: keep("tlds-open") }),
-      switches.countries.row,
-      h("div", { class: "pad" }, h("label", { class: "field" }, h("span", { class: "label" }, "Country codes"), countries,
-        h("span", { class: "hint" }, "Two letters each, separated by commas."))),
-      switches.bare_ip_nonweb.row, switches.dns_tunnel.row),
-    { note: "What the proxy blocks for every agent, without asking you. The agent can ask you to let something through." }),
-    section("Other connections", h("div", { class: "list" }, nonweb.row, down.row, unscanned.row)),
-    section("Your lists", h("div", { class: "list" }, h("div", { class: "pad" }, Object.values(own).map((o) => o.row))),
-      { note: "One per line: example.com (and its subdomains), *.example.com (only subdomains), 1.2.3.4 or 10.0.0.0/8, each with :port if you like." }),
-    section("Leaks", h("div", { class: "list" }, leakBlock.row, h("div", { class: "pad" }, Object.values(nums).map((n) => n.row))),
-      { note: "The proxy compares what goes out with what the agent read through Doorman: mail, files, chats. Only fingerprints are compared; the text never leaves Doorman." }),
-    bar);
-  for (const r of Object.values(switches).concat([nonweb, down, unscanned, leakBlock])) r.row.classList.add("pad-x");
-
-  const check = () => { bar.hidden = JSON.stringify(read()) === saved; };
-  form.addEventListener("input", check);
-  form.addEventListener("change", check);
-  requestAnimationFrame(check);  // after a re-render brought back what was typed
-  save.onclick = () => act(save, () => sensitive("POST", "/owner/egress", read()), () => {
-    forget(form);
-    toast("Saved. The proxy uses it within seconds.");
-    route();
-  });
-  discard.onclick = () => { forget(form); route(); };
-  return form;
-}
-
-function exemptionRow(e) {
-  const scope = e.scope === "task" ? `For task ${e.task_id}` : e.scope === "once" ? `Until ${clock(e.expires)}` : e.scope;
-  return h("div", { class: "row-item" }, icon("globe"), h("div", { class: "grow" },
-    h("div", { class: "primary-text mono-strong" }, e.target),
-    h("div", { class: "secondary-text" }, `${scope} · ${e.agent || "an agent"} asked`)),
-    removeButton("Revoke", () => api("POST", `/owner/egress/exemptions/${e.id}/revoke`),
-      { aria: `Revoke the exception for ${e.target}`, done: () => toast(`The exception for ${e.target} ended`) }));
-}
-
-// The API keys the agent used with model providers (no_scan hosts), by a short fingerprint of each. A second
-// key for one provider is flagged: it may be someone else's account, a way out the leak check doesn't read.
-function modelKeys(keys) {
-  const perHost = {};
-  for (const k of keys) perHost[k.host] = (perHost[k.host] || 0) + 1;
-  const rows = keys.map((k) => h("div", { class: "row-item" }, icon("key"), h("div", { class: "grow" },
-    h("div", { class: "primary-text" }, h("span", { class: "mono-strong" }, k.host), " ",
-      h("span", { class: "mono" }, k.auth_hash.slice(0, 8))),
-    h("div", { class: "secondary-text" }, `First ${when(k.first_seen)} · last ${relative(k.last_seen)} · ${plural(k.count, "request", "requests")}`)),
-    perHost[k.host] > 1 ? h("span", { class: "tag send" }, icon("warn", "sm"), `${perHost[k.host]} keys`) : null));
-  return section("API keys used with model providers", h("div", { class: "list" }, rows.length ? rows
-    : h("div", { class: "pad" }, h("p", { class: "muted small" }, "None seen yet."))),
-  { note: "What goes to a model provider isn't checked for your data. Each key the agent used there is listed by a short fingerprint; a second key for the same provider may be someone else's account." });
-}
-
-// An agent that touched the decoy keys: the proxy gives its address nothing until the owner lets it out
-// (or resumes its key, which does the same). Its key stays paused either way.
-function quarantineBanner(q) {
-  const names = (q.agents || []).map((a) => `“${a}”`);
-  const who = names.length === 1 ? `Agent ${names[0]} is` : names.length ? `Agents ${names.join(", ")} are` : `The agent at ${q.client_ip} is`;
-  const out = h("button", { class: "primary", type: "button" }, "Let it out again");
-  out.onclick = async () => {
-    if (!await confirmSheet(`Let ${q.client_ip} out again?`,
-      "The proxy lets its connections through again. Its key stays paused until you resume it under More → Agents; resuming the key lets it out too.",
-      "Let it out again")) return;
-    act(out, () => sensitive("POST", "/owner/egress/quarantine/lift", { client_ip: q.client_ip }), () => {
-      toast(`${q.client_ip} can reach the network again`);
-      route();
-    });
-  };
-  return warnRow([h("strong", { class: "warn-title" }, `${who} stopped: it touched the decoy keys`),
-    h("span", { class: "warn-text" }, `${sentence(`${q.reason}, ${relative(q.since)}`)} The proxy gives ${q.client_ip} nothing at all, model providers included, and the key is paused.`),
-    h("div", { class: "actions mt-2" }, out)], "danger");
-}
-
-// Fake API keys in the agent's container that it's told never to touch: only something steering it would.
-const TRIP_WORDS = { open: "Opened", access: "Read" };
-function decoySection(d) {
-  const set = async (change, said) => {
-    await sensitive("POST", "/owner/egress", { decoys: change });
-    toast(said);
-    route();
-  };
-  const onOff = toggle(d.enabled, "Decoy keys in the agent's container", (on) => set({ enabled: on },
-    on ? "Decoy keys on. The proxy puts the file back within seconds." : "Decoy keys off. The proxy removes the file."),
-  { hint: "A file of fake API keys in ~/.config/secrets/. The agent is told never to touch it." });
-  onOff.classList.add("pad-x");
-  const onTrip = modeControl([
-    ["quarantine", "Stop the agent", "Pause its key and cut it off from the network"],
-    ["alert", "Only tell me", "A push and an item in the inbox; nothing is stopped"]],
-  d.on_trip, (mode) => set({ on_trip: mode }, mode === "quarantine" ? "Touching the decoy keys stops the agent" : "Touching the decoy keys only tells you"),
-  "When they're touched");
-  const trip = d.last_trip;
-  const renew = h("button", { class: "quiet plain", type: "button" }, "Make new keys");
-  renew.onclick = async () => {
-    if (await confirmSheet("Make new decoy keys?", "The proxy replaces the file within seconds. The old keys still stop an agent that uses them.", "Make new keys"))
-      act(renew, () => sensitive("POST", "/owner/egress/decoys/rotate"), () => { toast("New decoy keys made"); route(); });
-  };
-  return section("Decoy keys", [
-    h("div", { class: "list" }, onOff,
-      d.enabled ? h("div", { class: "pad" }, h("div", { class: "tool-row modal" }, h("div", { class: "grow" },
-        h("div", { class: "tname" }, "When they're touched"),
-        h("div", { class: "meta" }, d.on_trip === "quarantine"
-          ? "Its key is paused and the proxy cuts it off, until you let it out."
-          : "You're told; the agent carries on.")), onTrip)) : null),
-    h("div", { class: "list mt-3" },
-      h("dl", { class: "facts" },
-        h("div", {}, h("dt", {}, "Last touched"), h("dd", {}, trip ? `${TRIP_WORDS[trip.event] || "Touched"} ${when(trip.ts)}` : "Never")),
-        h("div", {}, h("dt", {}, "Made"), h("dd", {}, d.created ? when(d.created) : "When the proxy first asks"))),
-      h("div", { class: "pad" }, h("div", { class: "quiet-row tight" }, renew)))],
-  { note: "Using one of them, in a request or a tool call, counts like reading them. A backup of Docker volumes on the host would read them too: leave the agent-config volume out." });
-}
-
-const NET_FILTERS = [["all", "All"], ["blocked", "Blocked"], ["leaks", "Leaks"]];
-const NET_PAGE = 25;
-
-function netRecent() {
-  let only = "all";
-  let oldest = null;
-  const body = h("div", {});
-  const more = h("button", { class: "quiet", type: "button" }, "Show older");
-  const load = async (append) => {
-    const out = await api("GET", `/owner/egress/log?only=${only}&limit=${NET_PAGE}${append && oldest ? `&before=${oldest}` : ""}`);
-    if (out.rows.length) oldest = out.rows[out.rows.length - 1].id;
-    more.hidden = out.rows.length < NET_PAGE;
-    if (!append) body.replaceChildren();
-    if (!append && !out.rows.length) body.append(h("div", { class: "empty compact" }, h("p", {},
-      only === "all" ? "No connections yet. Once the agent goes online, each connection shows up here." : only === "blocked" ? "Nothing blocked." : "No leaks found.")));
-    body.append(...netLog(out.rows));
-  };
-  more.onclick = () => act(more, () => load(true));
-  const segs = h("div", { class: "segs", role: "group", "aria-label": "Show" }, NET_FILTERS.map(([value, label]) => {
-    const b = h("button", { class: `seg${value === only ? " on" : ""}`, type: "button", "aria-pressed": String(value === only) }, label);
-    b.onclick = () => act(b, async () => {
-      only = value; oldest = null;
-      for (const x of segs.children) { const on = x === b; x.classList.toggle("on", on); x.setAttribute("aria-pressed", String(on)); }
-      await load(false);
-    });
-    return b;
-  }));
-  return { first: () => load(false), el: section("Recent", [h("div", { class: "tools" }, segs), body, h("div", { class: "actions" }, more)],
-    { note: "Each connection with the tool call or program that made it. “No tool call running” means something talked to the internet while the agent wasn't running a tool." }) };
-}
-
-screens.network = async () => {
-  const n = await api("GET", "/owner/egress");
-  if (!n.enabled) {
-    const setup = h("button", { class: "primary" }, "Set up the proxy");
-    setup.onclick = () => proxyToken(setup);
-    return [topbar("Network", "#/more"),
-      head("Network", "Off. The agent reaches the internet without Doorman seeing it."),
-      section("Watch what the agent sends out", h("div", { class: "list" }, h("div", { class: "pad" },
-        h("p", { class: "prose mb-4" }, "A proxy next to the agent's container passes everything it sends to the internet. It logs each connection with the tool call that made it, blocks what your rules say, and stops requests that carry what the agent read through Doorman."),
-        h("ol", { class: "setup-steps" },
-          h("li", {}, "Set up the proxy here. Doorman makes a token for it."),
-          h("li", {}, "Put the token in deploy/.env and start the proxy with the agent behind it (deploy/egress/README.md)."),
-          h("li", {}, "The agent's connections show up here. When a rule blocks something it needs, it asks you in the inbox.")),
-        h("div", { class: "actions" }, setup))))];
-  }
-  const [ex, recent] = [await api("GET", "/owner/egress/exemptions"), netRecent()];
-  await recent.first();
-  const st = n.status;
-  const geo = st.proxy && st.proxy.geoip;
-  const c = n.counts;
-  const status = section("Today", h("dl", { class: "list facts" },
-    h("div", {}, h("dt", {}, "Proxy"), h("dd", {}, st.seen ? `Last seen ${relative(st.seen)}` : "Not seen yet")),
-    h("div", {}, h("dt", {}, "Country data"), h("dd", {}, geo && geo.rows ? `${numberWords(geo.rows)} ranges${geo.date ? `, ${geo.date}` : ""}` : "None yet: the country rule can't match")),
-    h("div", {}, h("dt", {}, "Connections"), h("dd", { class: "num" }, numberWords(c.today))),
-    h("div", {}, h("dt", {}, "Blocked"), h("dd", { class: "num" }, numberWords(c.blocked_today))),
-    h("div", {}, h("dt", {}, "Leaks found"), h("dd", { class: "num" }, numberWords(c.leaks_today)))));
-  const exceptions = section("Exceptions", h("div", { class: "list" }, ex.exemptions.length ? ex.exemptions.map(exemptionRow)
-    : h("div", { class: "pad" }, h("p", { class: "muted small" }, "None right now. When you allow a request once or for a task, it shows here until it ends."))),
-    { count: ex.exemptions.length || undefined });
-  const renew = h("button", { class: "quiet plain", type: "button" }, "Make a new token");
-  renew.onclick = async () => {
-    if (await confirmSheet("Make a new token?", "The old one stops working at once. The proxy can't reach Doorman until it has the new one, and until then it does what you set for Doorman being down.", "Make a new token"))
-      proxyToken(renew);
-  };
-  const [word, cls] = proxyState(st);
-  const sub = `${proxyLine(st)}. Everything the agent sends to the internet passes the proxy: it logs each connection, applies your rules and blocks requests that carry what the agent read.`;
-  const stopped = n.quarantine || [];
-  return [topbar("Network", "#/more"), head("Network", sub, h("span", { class: `status ${cls}` }, word)),
-    stopped.length ? h("div", { class: "warns mb-section", role: "alert" }, stopped.map(quarantineBanner)) : null,
-    st.seen && !st.up ? h("div", { class: "warns mb-section" }, warnRow("The proxy hasn't called in for over five minutes. If it's stopped, the agent has no internet at all; if it runs without Doorman, it does what you set for Doorman being down.")) : null,
-    status, exceptions, recent.el, modelKeys(n.model_keys || []), n.decoys ? decoySection(n.decoys) : null,
-    networkForm(n.settings, n.lists),
-    section("Proxy token", h("div", { class: "list" }, h("div", { class: "pad" },
-      h("p", { class: "muted small" }, "The proxy signs in to Doorman with it (DOORMAN_EGRESS_TOKEN). Make a new one if it may have leaked."),
-      h("div", { class: "quiet-row tight" }, renew))))];
-};
-
-const DETAIL_SCREENS = ["approvals", "review", "changesets", "task", "status", "privacy", "guard", "quarantine", "semantic", "network", "rulings"];  // pushed screens with a back link, no tab bar on phones
+const DETAIL_SCREENS = ["approvals", "review", "changesets", "task", "status", "privacy", "guard", "quarantine", "semantic", "rulings"];  // pushed screens with a back link, no tab bar on phones
 const LIVE_SCREENS = ["inbox", "journal", "tasks", "task", "approvals", "review", "changesets", "status", "guard"];  // re-fetched when the app comes back
 let current = null;
 let doormanPaused = false;
@@ -4704,7 +4269,7 @@ async function route(opts = {}) {
   shell.classList.toggle("bare", tabs.hidden);
   if (DETAIL_SCREENS.includes(key) && window.matchMedia("(min-width: 900px)").matches) { tabs.hidden = false; shell.classList.remove("bare"); }
   for (const a of tabs.querySelectorAll("a")) {
-    const tab = ["status", "privacy", "guard", "quarantine", "semantic", "network", "rulings"].includes(key) ? "more" : key === "task" ? "tasks" : key;
+    const tab = ["status", "privacy", "guard", "quarantine", "semantic", "rulings"].includes(key) ? "more" : key === "task" ? "tasks" : key;
     if (a.dataset.tab === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   const slow = navigated ? setTimeout(() => { if (run === routing) view.replaceChildren(skeleton()); }, 150) : null;

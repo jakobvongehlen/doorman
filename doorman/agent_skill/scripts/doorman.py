@@ -34,16 +34,12 @@ WAIT_STEP = 50  # seconds per long-poll request: under the 60 Doorman allows, an
 WAIT_EXIT = {"sent": 0, "done": 0, "applied": 0, "answered": 0, "denied": 3, "declined": 4, "rejected": 4,
              "expired": 5, "failed": 6, "unknown": 7, "reverted": 8, "cancelled": 9, "partly": 11}
 EXIT_STILL_WAITING = 10
-EGRESS_EXIT = {"granted": 0, "denied": 3, "expired": 3}  # doorman wait egress-request:<id>: no answer is a no
 MAX_EVENTS_WAIT = 300  # doorman events --wait: in requests of WAIT_STEP seconds
 # commands whose name is also a read Doorman describes (doorman help search: the options and the parameters)
 BOTH = ("search", "agenda", "recent")
 # doorman events --incoming: wait until something comes in from outside (Doorman's `wake=incoming`)
 INCOMING = "incoming"
 INVITATION_DAYS = 60  # doorman agenda --invitations without --to: this far ahead
-HOOK_TIMEOUT = 2  # seconds: doorman activity hook gives up on Doorman after this, so a tool call never waits
-SUMMARY_CHARS = 300  # an activity summary made from a tool's arguments (JSON)
-COMMAND_CHARS = 500  # a shell command or URL as the summary: Doorman keeps this many characters
 
 
 def state_file() -> Path:
@@ -474,15 +470,12 @@ def open_text(out: dict) -> str:
     for asked in out.get("owner_questions") or []:
         lines.append(f"question  owner-question:{asked['id']}  “{clip(asked.get('question'), 70)}”  asked "
                      f"{short_time(asked.get('asked'))}  → doorman wait owner-question:{asked['id']}")
-    for asked in out.get("egress_requests") or []:
-        lines.append(f"network  egress-request:{asked['id']}  {asked.get('target')}  “{clip(asked.get('reason'), 60)}”"
-                     f"  asked {short_time(asked.get('asked'))}  → doorman wait egress-request:{asked['id']}")
     task = out.get("task")
     if task:
         lines.append(f"task  #{task['id']}  “{clip(task.get('text'), 70)}”  lease until "
                      f"{short_time(task.get('lease_until'))}  → doorman task renew for a long job")
     return "\n".join(lines) or ("nothing open: no approvals waiting, no sends being checked, no questions to the "
-                                "owner, no network requests, no claimed task")
+                                "owner, no claimed task")
 
 
 def caps_file() -> Path:
@@ -618,6 +611,10 @@ def feed_text(out: dict, waited: str | None = None) -> str:
 
 
 def main(argv=None) -> None:
+    if (sys.argv[1:] if argv is None else list(argv))[:1] == ["activity"]:
+        # gone with the network watch. A Claude Code hook set up for it may still call `doorman activity hook`
+        # on every tool call: exit 0 without a word, as argparse's exit 2 would block each call. Remove the hook.
+        return
     parser = argparse.ArgumentParser(prog="doorman", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -698,8 +695,8 @@ def main(argv=None) -> None:
     status.add_argument("id", type=int, nargs="?")
 
     wait = sub.add_parser("wait", parents=[output], help="follow one action to its end: an entry id (12), "
-                                                         "changeset:<id>, question:<id>, owner-question:<id> or "
-                                                         "egress-request:<id>; the exit code says how it ended")
+                                                         "changeset:<id>, question:<id> or owner-question:<id>; "
+                                                         "the exit code says how it ended")
     wait.add_argument("target")
     wait.add_argument("--timeout", type=int, default=600, help="give up after S seconds (exit 10; default 600)")
 
@@ -789,16 +786,6 @@ def main(argv=None) -> None:
     session = sub.add_parser("session", parents=[output], help="start a fresh session, or forget the saved one")
     session.add_argument("action", choices=["new", "clear", "show"])
 
-    egress = sub.add_parser("egress", parents=[output], help="the network: ask the owner to let a host through "
-                                                             "(doorman egress request host.example --reason ...), "
-                                                             "your requests, what was blocked")
-    egress.add_argument("action", choices=["request", "requests", "blocked"])
-    egress.add_argument("target", nargs="?", help="request: a host (example.com), *.example.com, an IP address or "
-                                                  "a network, optionally :port; no scheme or path")
-    egress.add_argument("--reason", help="request: why the task needs it, in a sentence the owner understands")
-    egress.add_argument("--wait", type=int, default=0, help="request: wait up to N seconds for the owner (exit 0 "
-                                                            "allowed, 3 denied or expired, 10 still open)")
-    egress.add_argument("--limit", type=int, default=20, help="blocked: at most this many, newest first")
     rulings = sub.add_parser("rulings", parents=[output], help="what the owner decided about items you'd raise "
                                                                "again (muted, delegated, done); add one from "
                                                                "their word, reopen or end one")
@@ -824,16 +811,6 @@ def main(argv=None) -> None:
     rulings.add_argument("--review-days", type=int, help="add: ask the owner again after this many days "
                                                          "(default 30)")
     rulings.add_argument("--why", help="reopen, end: why, in a sentence")
-    activity = sub.add_parser("activity", parents=[output], help="tell Doorman a tool call starts or ends, so the "
-                                                                 "network log shows which call made a connection; "
-                                                                 "`activity hook` is Claude Code's PreToolUse/"
-                                                                 "PostToolUse hook")
-    activity.add_argument("phase", choices=["start", "end", "hook"])
-    activity.add_argument("--call-id", help="start/end: the same id for both")
-    activity.add_argument("--tool", help="start/end: the tool's name")
-    activity.add_argument("--summary", help="start/end: what it does, e.g. the command")
-    activity.add_argument("--status", help="end: how it went (ok, error)")
-
     watch = sub.add_parser("watch", help="claim tasks as they come and run a command for each")
     watch.add_argument("--exec", required=True, dest="command",
                        help="command template; {prompt}, {task_id} and {text} are filled in (shell-quoted), "
@@ -1015,10 +992,6 @@ def main(argv=None) -> None:
         run_watch(args)
     elif args.cmd == "events":
         run_events(args)
-    elif args.cmd == "egress":
-        run_egress(args)
-    elif args.cmd == "activity":
-        run_activity(args)
     elif args.cmd == "rulings":
         run_rulings(args)
 
@@ -1149,8 +1122,6 @@ def finish_wait(out: dict, timeout: int, fmt: str) -> None:
     if not out["done"]:
         print(f"still {out['outcome']} after {timeout} s", file=sys.stderr)
         sys.exit(EXIT_STILL_WAITING)
-    if str(out.get("for", "")).startswith("egress-request:"):  # network access: the owner's yes or no
-        sys.exit(EGRESS_EXIT.get(out["outcome"], EXIT_ERROR))
     sys.exit(WAIT_EXIT.get(out["outcome"], EXIT_ERROR))
 
 
@@ -1216,72 +1187,6 @@ def run_rulings(args) -> None:
     if not (args.subject_or_id or "").isdigit():
         usage_error(f"doorman rulings {args.action} <id> --why \"...\"")
     show(api("POST", f"/v1/rulings/{args.subject_or_id}/{args.action}", {"why": args.why or ""}), args.out)
-
-
-def run_egress(args) -> None:
-    """doorman egress request|requests|blocked: the owner's network rules seen from the agent's side."""
-    if args.action == "request":
-        if not args.target or not args.reason:
-            usage_error("doorman egress request <host> --reason \"why the task needs it\"")
-        asked = api("POST", "/v1/egress/requests", {"target": args.target, "reason": args.reason})["egress_request"]
-        if args.wait <= 0:
-            show({**asked, "next": f"doorman wait egress-request:{asked['id']} (or watch for egress_decided in "
-                                   f"doorman events)"}, args.out)
-            return
-        finish_wait(follow(f"egress-request:{asked['id']}", args.wait), args.wait, args.out)
-    elif args.action == "requests":
-        show(api("GET", "/v1/egress/requests"), args.out)
-    else:
-        out = api("GET", "/v1/egress/blocked", query={"limit": args.limit})
-        show(out, args.out) if args.out == "json" else print(compact(out, "blocked"))
-
-
-def run_activity(args) -> None:
-    """doorman activity start|end: one tool call by hand. doorman activity hook: Claude Code's hook."""
-    if args.phase == "hook":
-        run_hook()
-        return
-    if not args.call_id or not args.tool:
-        usage_error("doorman activity start|end --call-id ID --tool NAME [--summary S] [--status S]")
-    body = {"phase": args.phase, "call_id": args.call_id, "tool": args.tool}
-    if args.summary:
-        body["summary"] = args.summary[:COMMAND_CHARS]
-    if args.status and args.phase == "end":
-        body["status"] = args.status
-    show(api("POST", "/v1/activity", body), args.out)
-
-
-def tool_summary(tool_input) -> str:
-    """What a tool call does, in a line: the command (shell tools), the URL (fetches), else its arguments."""
-    if isinstance(tool_input, dict):
-        for field in ("command", "url"):
-            if isinstance(tool_input.get(field), str):
-                return tool_input[field][:COMMAND_CHARS]
-    return json.dumps(tool_input, ensure_ascii=False, separators=(",", ":"), default=str)[:SUMMARY_CHARS]
-
-
-HOOK_PHASES = {"PreToolUse": ("start", None), "PostToolUse": ("end", "ok"), "PostToolUseFailure": ("end", "error")}
-
-
-def run_hook() -> None:
-    """Claude Code's PreToolUse/PostToolUse hook: the event (JSON) on stdin becomes a start or an end in
-    Doorman's activity. It never holds up or fails the tool call: whatever goes wrong is a line on stderr,
-    exit 0, nothing on stdout (Claude Code reads that), and Doorman gets HOOK_TIMEOUT seconds."""
-    try:
-        event = json.loads(sys.stdin.read() or "{}")
-        phase, status = HOOK_PHASES.get(event.get("hook_event_name"), (None, None))
-        if phase is None:
-            return
-        tool = str(event.get("tool_name") or "unknown")[:100]
-        tool_input = event.get("tool_input") or {}
-        call_id = str(event.get("tool_use_id") or hashlib.sha256(
-            json.dumps([tool, tool_input], sort_keys=True, default=str).encode()).hexdigest()[:24])[:100]
-        body = {"phase": phase, "call_id": call_id, "tool": tool, "summary": tool_summary(tool_input)}
-        if status:
-            body["status"] = status
-        api("POST", "/v1/activity", body, raise_errors=True, timeout=HOOK_TIMEOUT)
-    except (Exception, SystemExit) as exc:  # a hook must never fail the call it watches
-        print(f"doorman activity hook: {exc}", file=sys.stderr)
 
 
 def run_events(args) -> None:

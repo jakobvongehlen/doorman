@@ -25,7 +25,7 @@ DEFAULTS: dict[str, Any] = {
     "taint_window_hours": 12,
     "owner_allow_cidrs": [],
     # addresses whose X-Forwarded-For the agent API believes, besides 127.0.0.1: the relay of an agent on a
-    # Docker of its own that reaches Doorman through a relay, so network watch ties the agent's address to its key
+    # Docker of its own that reaches Doorman through a relay, so Doorman sees the agent's own address
     "agent_forwarded_from": [],
     "limits": {"direct_per_day": 30},  # no_approval plugins: actions without asking per 24 h, then they ask
     "payments": {"monthly_budget": 500.0},
@@ -96,36 +96,6 @@ DEFAULTS: dict[str, Any] = {
     "retention": {"scans_days": 180, "quarantine_days": 365, "provenance_days": 90, "notifications_days": 90,
                   "attention_days": 90, "records_days": 365, "vacuum_days": 7},
     "worker_interval_seconds": 5,
-    # network watch (egress/service.py): the proxy in front of the acting agent's container. It is on once the
-    # owner made a proxy token in the app (`enabled` follows that); the rest are starting values the app
-    # changes. risky_tlds and exfil_hosts None: the built-in lists (doorman/egress/data/).
-    "egress": {
-        "enabled": False,
-        "match_hours": 24,        # how long what an agent read is remembered for the leak check
-        "note_chars": 40,         # a request carrying this much of it is noted in the log
-        "leak_chars": 200,        # and this much is a leak: the owner is told, every time
-        "leak_action": "alert",   # alert: it goes out | block: it doesn't, and the agent's key is paused
-        "log_days": 30,
-        "large_upload_mb": 5,     # an upload this big to a host never seen before: the owner hears of it
-        "nonweb": "log",          # log | block: connections that aren't web traffic
-        "web_ports": [80, 443, 8080, 8443],
-        "categories": {"exfil_upload": True, "risky_tlds": True, "countries": True, "bare_ip_nonweb": True,
-                       "dns_tunnel": True},
-        "countries": ["RU", "BY", "KP", "IR"],
-        # what the leak check couldn't look at goes out too, unless the owner has it blocked (allow | block):
-        "when_doorman_down": "allow",  # a request the proxy can't ask Doorman about
-        "unscanned": "allow",     # an upload too large to check, to a host not allowed
-        # model providers: not read (they get everything by design); exact API hosts only, never a cloud's
-        # whole domain (a storage bucket there is a drop box). The API keys used with them are listed.
-        "no_scan": ["api.anthropic.com", "api.openai.com", "openrouter.ai", "inference-api.nousresearch.com",
-                    "generativelanguage.googleapis.com", "api.deepseek.com", "api.mistral.ai", "api.groq.com",
-                    "api.together.xyz", "api.fireworks.ai", "api.x.ai", "api.cohere.com"],
-        "deny": [], "allow": [], "passthrough": [],
-        "risky_tlds": None, "exfil_hosts": None,
-        # a file of fake API keys in the agent's container (egress/service.py, "decoy keys"): reading it or
-        # using a key stops the agent (on_trip quarantine: keys paused, address cut off) or only tells (alert)
-        "decoys": {"enabled": True, "on_trip": "quarantine"},
-    },
 }
 
 

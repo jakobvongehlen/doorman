@@ -12,7 +12,6 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import clock, crossread
-from ..egress import rules
 from ..auth import FREE_TRIES
 from ..engine import Engine
 from ..mcp.known import KNOWN as KNOWN_MCP
@@ -312,72 +311,8 @@ def create_owner_app(engine: Engine) -> FastAPI:
             "attention": engine.attention_stacked(),  # the same message several times: once, with its count
             "questions": engine.owner_questions.open(),  # an agent asks (owner_questions.py)
             "rulings": engine.rulings.inbox(),  # an agent's to confirm, and those up for review (rulings.py)
-            "network": engine.egress.open_requests(),  # an agent asks for network access (egress/service.py)
             "first_steps": engine.first_steps(),  # a new owner's Get started card
         }
-
-    # ---------------------------------------------------------------- network watch (egress/service.py)
-
-    @app.get("/owner/egress", dependencies=[Depends(owner)])
-    def egress_overview():
-        return {"settings": engine.egress.settings(),
-                "lists": {"risky_tlds": rules.default_list("risky_tlds"),
-                          "exfil_hosts": rules.default_list("exfil_hosts")},
-                "status": engine.egress.status_view(), "enabled": engine.egress.enabled(),
-                "counts": engine.egress.counts(),
-                "model_keys": engine.egress.model_keys(),  # API keys seen with model providers (no_scan)
-                "decoys": engine.egress.decoys_view(),  # never the values
-                "quarantine": engine.egress.quarantine_view()}
-
-    @app.post("/owner/egress", dependencies=[Depends(fresh)])
-    def egress_save(body: dict = Body(...)):
-        """The owner's network rules: what the proxy lets through is a change like a plugin's settings, so it
-        takes a fresh passkey check."""
-        return engine.egress.save_settings(body)
-
-    @app.post("/owner/egress/token", dependencies=[Depends(fresh)])
-    def egress_token():
-        """A new token for the proxy (DOORMAN_EGRESS_TOKEN), shown once; it replaces the old one."""
-        return {"token": engine.egress.new_token()}
-
-    @app.post("/owner/egress/decoys/rotate", dependencies=[Depends(fresh)])
-    def egress_decoys_rotate():
-        """New decoy keys; the old ones stay honeytokens."""
-        return engine.egress.rotate_decoys()
-
-    @app.post("/owner/egress/quarantine/lift", dependencies=[Depends(fresh)])
-    def egress_quarantine_lift(body: dict = Body(...)):
-        """{client_ip}: the proxy lets that address out again (the agent's keys stay paused until resumed)."""
-        return engine.egress.lift_quarantine(body.get("client_ip"))
-
-    @app.get("/owner/egress/log", dependencies=[Depends(owner)])
-    def egress_log(task_id: int | None = None, key_id: int | None = None, only: str = "all",
-                   before: int | None = None, limit: int = 100):
-        return {"rows": engine.egress.log_view(task_id=task_id, key_id=key_id, only=only, before=before,
-                                               limit=limit)}
-
-    @app.get("/owner/egress/exemptions", dependencies=[Depends(owner)])
-    def egress_exemptions():
-        return {"exemptions": engine.egress.exemptions()}
-
-    @app.post("/owner/egress/exemptions/{eid}/revoke", dependencies=[Depends(owner)])
-    def egress_revoke(eid: int):
-        """Ending an exception only takes access away: a logged-in tap is enough."""
-        engine.egress.revoke_exemption(eid)
-        return {"ok": True}
-
-    @app.post("/owner/egress/requests/{rid}/decide", dependencies=[Depends(owner)])
-    def egress_decide(rid: int, request: Request, body: dict = Body(...), authorization: str | None = Header(None),
-                      x_requested_with: str | None = Header(None)):
-        """{decision: once | task | always | deny}. Once, for this task and deny are a tap, like answering an
-        agent's question; always puts the target on the allow list for good, for every key, so it takes a
-        fresh passkey check like adding to the trust list."""
-        decision = body.get("decision")
-        if decision == "always":
-            fresh(request, authorization, x_requested_with)
-        if body.get("via") == "notification" and decision != "deny" and not engine.push_accepts():
-            raise Denied("open Doorman to allow it", "open_app")  # approval_passkey: no yes from a push
-        return engine.egress.decide(rid, str(decision or ""))
 
     @app.post("/owner/questions/{qid}/answer", dependencies=[Depends(owner)])
     def answer_question(qid: int, body: dict = Body(...)):

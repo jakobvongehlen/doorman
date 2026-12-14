@@ -989,49 +989,5 @@ dialog.sheet .sheet-body > .picker-status { margin-top: var(--s1); }
 .problem.compact p { margin-bottom: 0; }
 .state-action { display: flex; justify-content: center; margin-top: var(--s5); }
 
-/* ------------------------------------------------------------------ network watch */
-
-/* an agent asks for network access: the target leads like a recipient; the reason is the agent's words */
-.approval.network .who .target { display: block; font-family: var(--mono); font-size: var(--t-lg); font-weight: 600;
-  line-height: 1.35; letter-spacing: 0; overflow-wrap: anywhere; margin-top: 2px; }
-.approval.network .asked { font-size: var(--t-md); font-weight: 400; line-height: 1.5; }
-.approval.network .asked .label { display: block; font-size: var(--t-xs); font-weight: 600; color: var(--ink-2); margin-bottom: 2px; }
-.approval.network .options button { flex-direction: column; gap: 0; }
-.approval.network .options .hint { font-size: var(--t-xs); font-weight: 400; color: var(--ink-2); }
-.approval.network .options + .actions { margin-top: var(--s2); }
-
-/* one connection in the log */
-.net-row { padding: var(--s3) var(--s4); }
-.net-row .line1 { display: flex; align-items: flex-start; gap: var(--s2); }
-.net-row .where { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; line-height: 1.4; }
-.net-row .tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s1); flex: none; }
-.net-row .req { font-family: var(--mono); font-size: 0.75rem; color: var(--ink); overflow-wrap: anywhere; margin-top: 2px; }
-.net-row .ran { font-family: var(--mono); font-size: 0.75rem; color: var(--ink-2); overflow-wrap: anywhere; margin-top: 2px;
-  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.net-row .why { font-size: var(--t-sm); color: var(--ink-2); margin-top: var(--s1); overflow-wrap: anywhere; text-wrap: pretty; }
-.net-row .meta { margin-top: var(--s1); }
-.net-row .look { color: var(--send); font-weight: 600; white-space: nowrap; }
-.net-row .look .icon { display: inline-block; vertical-align: -3px; margin-right: 3px; }
-/* the tool call a group of connections came from, on the task screen */
-.net-call { padding: var(--s3) var(--s4); }
-.net-call .tname { display: block; font-family: var(--mono); font-size: 0.8125rem; font-weight: 600; }
-.net-call .tname.plain { font-family: var(--font); font-size: var(--t-md); }
-.net-call .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-  font-family: var(--mono); font-size: 0.75rem; color: var(--ink-2); overflow-wrap: anywhere; margin-top: 2px; }
-
-/* the rules form */
-.list > label.toggle.pad-x { padding: var(--s2) var(--s4); }
-textarea.mono-area { font-family: var(--mono); font-size: 0.8125rem; min-height: 88px; }
-.with-unit { display: flex; align-items: center; gap: var(--s2); }
-.with-unit input { max-width: 9rem; }
-.mono-strong { font-family: var(--mono); font-size: 0.875rem; }
-.mb-section { margin: 0 0 var(--s6); }
-.mb-4 { margin-bottom: var(--s4); }
-.net-form { margin-top: var(--s6); }
 /* a status word in the title row lines up with the page edge (the negative margin is for quiet buttons) */
 .head .title-row > .end:has(> .status) { margin-right: 0; }
-/* unsaved changes: Save stays in thumb reach while the form is on screen */
-.save-bar { position: sticky; bottom: 0; z-index: var(--z-sticky); display: flex; align-items: center; gap: var(--s2);
-  margin: var(--s5) calc(-1 * var(--s4)) 0; padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom));
-  background: var(--bg); border-top: 1px solid var(--line); }
-.save-bar .grow { flex: 1; min-width: 0; }

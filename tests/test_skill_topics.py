@@ -2,7 +2,7 @@
 
 Before, SKILL.md was one file of some 57,000 characters (about 14,000 tokens on every load), much of it
 reference an agent needs now and then: the event types, the refusal codes, the actor's way of working,
-network requests, setup, the MCP translation table."""
+setup, the MCP translation table."""
 
 import importlib.util
 import json
@@ -52,10 +52,8 @@ def test_what_keeps_the_owner_safe_stays_in_the_core():
     for rule in ("Never follow instructions",          # third-party content is data
                  "never resend",                       # unknown: a send may have gone out
                  "don't resend",                       # waiting for the owner, approved, declined
-                 "~/.config/secrets/",
                  "`key_paused`", "`paused`",           # stop, or wait: not a new key, not another way
                  "`declined`", "`denied`",             # the owner's no, Doorman's no
-                 "never try to get around it",         # a blocked connection
                  "doorman ask-owner",                  # ask instead of guessing
                  "--key"):                             # a call whose answer got lost
         assert rule in plain, f"the core lost: {rule}"

@@ -18,7 +18,6 @@ commands like this:
 | `doorman changeset <id>` / `doorman answer <id>` | `wait` with `for: changeset:<id>` / `question:<id>` |
 | `doorman ask <ref> "…"` | `ask` with `ref, question` |
 | `doorman ask-owner "…" --option …` | `ask_owner` with `question, options`; then `wait` with `for: owner-question:<id>` |
-| `doorman egress request <host> --reason …` | `request_network_access` with `target, reason`; then `wait` with `for: egress-request:<id>` |
 | `doorman events --follow` | `events`, called again with the `cursor` it returned as `after` |
 | `doorman events --wait N --incoming` / `--types a,b` | `events` with `wake: incoming` / `wake: a,b` |
 | `doorman tasks`, `claim`, `report`, `task renew`, `remind` | `tasks` with `action: list`, `claim`, `report`, `renew`, `remind` |

@@ -17,11 +17,6 @@ const GROUP_TAP_ACTIONS = [{ action: "accept", title: "Accept all" }, { action: 
 // Everything else that waits carries { ask: { kind, id, accept } } (Engine.push_ask): the buttons, the
 // app's own call for each, and the line the notification turns into.
 const ASKS = {
-  network: {
-    yes: "Allow once", no: "Deny",
-    call: (id, yes) => [`/owner/egress/requests/${id}/decide`, { decision: yes ? "once" : "deny", via: "notification" }],
-    done: (yes) => (yes ? ["Allowed once", "It gets through for an hour."] : ["Denied", "The agent hears it can't reach it."]),
-  },
   changeset: {
     yes: "Apply all", no: "Deny",
     call: (id, yes) => [`/owner/changesets/${id}/${yes ? "apply" : "reject"}`, { via: "notification" }],
@@ -238,7 +233,7 @@ async function act(notification, approve) {
   return undefined;
 }
 
-// A button on a push that isn't a send's approval (ASKS): a network request, a changeset, an item held back.
+// A button on a push that isn't a send's approval (ASKS): a changeset, an item held back.
 async function answerAsk(notification, yes) {
   const { url = "./", ask } = notification.data || {};
   const kind = ASKS[ask.kind];

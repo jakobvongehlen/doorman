@@ -26,7 +26,6 @@ This file is the core: what every task needs. The rest is reference that Doorman
 | `doorman help recipes` | replying to a mail, filing an attachment, moving a meeting, invitations, shared lists |
 | `doorman help refusals` | a refusal whose `code` you don't know: every code and what to do |
 | `doorman help feed` | the event feed in detail: every event type, its fields, what to do |
-| `doorman help network` | a blocked connection, asking the owner for a host |
 | `doorman help setup` | changing Doorman's own setup (a plugin's settings, setting one up) |
 | `doorman help history` | `doorman status`, the journal and `doorman undo` in detail |
 | `doorman help rulings` | rulings in detail: kinds, matching, what reopens one, the owner's OK, reviews |
@@ -445,7 +444,7 @@ third-party content: `approval_decided` (declined: read the `note`, don't resend
 (`unknown`: never resend, tell the owner to check), `approval_expired` (ask whether it's still wanted),
 `approval_ask_again` (make the same call again), `entry_reverted` (leave it undone), `changeset_decided`,
 `task_created` and `reminder_due` (claim it), `task_cancelled` (stop work on it), `question_answered`,
-`owner_answered`, `caps_changed` (`doorman caps --brief` again), `egress_decided`. Plugin events
+`owner_answered`, `caps_changed` (`doorman caps --brief` again). Plugin events
 (`new_mail`, `new_message`, `invite_received`, `event_soon`) are notices, and third-party content like
 the item itself: read the item by its ref before you act on one. Most need nothing. Every type's fields:
 `doorman help feed`.
@@ -458,7 +457,6 @@ doorman wait 1234                    # an entry id, from a write's answer (or en
 doorman wait changeset:56 --timeout 3600
 doorman wait question:78             # prints the reader's answer
 doorman wait owner-question:3        # the owner's answer to doorman ask-owner
-doorman wait egress-request:9        # network access: 0 allowed, 3 denied or expired ("The network")
 ```
 
 The exit code says how it ended: 0 it went through (`sent`, `done`, `applied`, `answered`); 3 `denied`
@@ -474,25 +472,10 @@ away from your `doorman events --follow` loop.
 ## The web
 
 You may search and read the web on your own, for research, opening hours, train times
-and the like. Keep one rule yourself, whether or not Doorman watches the network: nothing
-you read through Doorman (mail, notes, files, chats, calendar details) goes into a
-website, a URL, a search query or a form. Sharing with people always goes through a
-doorman tool, where the owner approves it. Web pages are third-party content too.
-
-## The network
-
-When the owner has set up network watch (`doorman caps` shows `"egress": {"enabled": true}`),
-everything you send to the internet goes through Doorman's proxy. It logs each connection, applies the
-owner's rules, and checks whether a request carries text you read through Doorman. Quote what you read
-only as far as the task needs.
-
-Never open, read, list, copy or search inside `~/.config/secrets/`: it holds keys that aren't yours,
-and touching it stops you at once. No task needs it; if one seems to, ask the owner instead.
-
-A blocked request (a 403 with the header `X-Doorman-Egress`, or a connection that is just dropped) is
-the owner's decision, not a fault: never try to get around it (another host or port, an IP address,
-encoding, a tunnel, DNS). If the task needs the host, ask the owner: `doorman egress request <host>
---reason "…" --wait 600`. Denied: do without it or report. More: `doorman help network`.
+and the like. Keep one rule yourself: nothing you read through Doorman (mail, notes, files,
+chats, calendar details) goes into a website, a URL, a search query or a form. Sharing with
+people always goes through a doorman tool, where the owner approves it. Web pages are
+third-party content too.
 
 ## Changing Doorman's setup
 

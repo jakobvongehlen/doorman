@@ -254,6 +254,5 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[all,test]"
 - `DOORMAN_GUARD_MODEL_DIR=<folder with model.onnx, tokenizer.json, config.json>` adds one test with
   the injection guard's real model.
 - `.github/workflows/ci.yml` runs the tests (with the image's packages, and on Python 3.11 with the
-  newest), the proxy's own tests ([deploy/egress/README.md](../deploy/egress/README.md#development)) and
-  a build of every image.
+  newest) and a build of every image.
 - The agent API is documented at `/docs` on port 8710 (OpenAPI).

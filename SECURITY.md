@@ -21,11 +21,10 @@ unless you'd rather not be named.
 - Credentials or vault contents reaching an agent, a log, the journal or a backup in clear text.
 - The owner app reachable or usable without the owner's passkey (or password, where Doorman signs in
   with one).
-- Network watch (the egress proxy) letting through what its rules say it blocks.
 
 ## What doesn't
 
 The limits Doorman states for itself are not vulnerabilities: [Known gaps](docs/how-it-works.md#known-gaps)
-names them and links to the limits of network watch, the injection guard and the other optional parts.
+names them and links to the limits of the injection guard and the other optional parts.
 Two examples: the injection guard is a filter that misses some attacks, and an agent can leak
 what it read through its model provider. Improvements to those are welcome as ordinary issues.

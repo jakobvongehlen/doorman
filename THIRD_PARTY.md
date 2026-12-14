@@ -18,13 +18,12 @@ models are pinned to one revision and checked against their sha256.
 | --- | --- | --- | --- |
 | Wolf Defender Small v2 (FP16 ONNX build) | the injection guard | huggingface.co/patronus-studio/wolf-defender-prompt-injection-small | Apache-2.0 |
 | Granite Embedding 107M multilingual (uint8 ONNX build by gety-ai; the model is IBM's) | semantic search | huggingface.co/gety-ai/granite-embedding-107m-multilingual-onnx | Apache-2.0 |
-| IP to Country Lite | network watch's country rule (`EGRESS_GEOIP=0` skips it) | db-ip.com | CC BY 4.0: "IP Geolocation by DB-IP" |
 
 ## Built into the Docker images
 
 | What | Image | License |
 | --- | --- | --- |
-| Python packages named in `deploy/requirements.lock`, `deploy/reader.lock` and `deploy/egress/requirements.lock` | Doorman, the reader, the egress proxy | each package's own; among them RapidOCR with the PP-OCRv6 models (Apache-2.0) and mitmproxy (MIT) |
+| Python packages named in `deploy/requirements.lock` and `deploy/reader.lock` | Doorman, the reader | each package's own; among them RapidOCR with the PP-OCRv6 models (Apache-2.0) |
 | [wacli](https://github.com/steipete/wacli) | the WhatsApp sidecar (`sidecars/whatsapp/`), built from source at a pinned tag | MIT |
 
 ## Client IDs

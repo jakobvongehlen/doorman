@@ -31,7 +31,7 @@ first answer, marked `repeat`.
 
 The agent port serves `/mcp` (MCP Streamable HTTP) with the agent key as a bearer token. It offers
 thirteen tools: `caps`, `read`, `search` (also the agenda), `call`, `undo`, `propose`, `ask`, `ask_owner`,
-`request_network_access`, `wait`, `events`, `tasks` and `upload`. The list stays short on purpose: the
+`wait`, `events`, `tasks`, `rulings` and `upload`. The list stays short on purpose: the
 agent looks up one tool's parameters with `caps` (`name: …`) when it needs them.
 
 **Local use only.** `/mcp` has no OAuth: it trusts the agent key and nothing else. Don't publish the
@@ -75,8 +75,8 @@ still better served by the skill itself, which it then has from the start of eve
 [Hermes Agent](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) connects to `/mcp`
 and reads Doorman's skill. Create an agent key (More → Agents, role Solo), then:
 
-1. **The server**, in `~/.hermes/config.yaml`. Hermes's container must be on the `doorman-agent` network.
-   Run `/reload-mcp` or restart Hermes; the tools appear as `mcp_doorman_caps`, `mcp_doorman_call` and
+1. **The server**, in `~/.hermes/config.yaml`. Hermes's container must be on the `doorman-agent` network
+   (`deploy/compose.hermes.yaml` runs it there: `COMPOSE_FILE=compose.yaml:compose.hermes.yaml`). Run `/reload-mcp` or restart Hermes; the tools appear as `mcp_doorman_caps`, `mcp_doorman_call` and
    so on.
 
    ```yaml
@@ -137,7 +137,6 @@ soon as something happens. There is no polling.
 | `entry_reverted`, `changeset_decided` | you reverted a change; you decided a proposed changeset |
 | `task_created`, `task_cancelled`, `reminder_due` | a new task; you closed one or its lease ran out; a reminder the key set is due |
 | `owner_answered`, `question_answered` | your answer to `ask-owner`; the reader's answer to `ask` |
-| `egress_decided` | your decision on a network access request |
 | `ruling_changed` | a ruling was proposed, confirmed, declined, reopened, ended or came up for review |
 | `caps_changed` | a plugin or tool was switched, set up or removed; `changes` says what |
 
@@ -164,7 +163,7 @@ soon as something happens. There is no polling.
 
 ### Following one action
 
-- `doorman wait entry:<id>` (also `changeset:`, `question:`, `owner-question:`, `egress-request:`)
+- `doorman wait entry:<id>` (also `changeset:`, `question:`, `owner-question:`)
   answers once that action has ended. `doorman call … --wait N` does the same right after a call.
 - `doorman status` lists what the key has open: actions waiting for you or going out, sends Doorman
   still checks, open questions, and its task with the lease.

@@ -31,7 +31,7 @@ UPLOADS_IN_FLIGHT = 2  # per key
 # a reader can tell a pause from a broken key
 OPEN_WHILE_PAUSED = ("/v1/capabilities",)
 # how `doorman wait` names what it follows, and the outcomes that end the wait (feed.py has the events)
-WAIT_KINDS = ("entry", "changeset", "question", "owner-question", "egress-request")
+WAIT_KINDS = ("entry", "changeset", "question", "owner-question")
 ENTRY_OUTCOMES = {"done": "done", "failed": "failed", "unknown": "unknown", "rejected": "declined",
                   "expired": "expired", "cancelled": "cancelled", "reverted": "reverted", "denied": "denied"}
 CHANGESET_OUTCOMES = {"applied": "applied", "partially_applied": "partly", "rejected": "declined"}
@@ -39,9 +39,6 @@ REVOKED = ("missing or revoked agent key: stop and tell the owner; a new key com
            "Agents), there is no other way in")
 QUESTION_OUTCOMES = {"answered": "answered", "failed": "failed", "expired": "expired"}
 OWNER_QUESTION_OUTCOMES = {"answered": "answered", "dismissed": "declined", "expired": "expired"}
-EGRESS_OUTCOMES = {"granted": "granted", "denied": "denied", "expired": "expired"}
-PROXY_ONLY = ("this is the network proxy's API: it takes the proxy token from the owner app (More → Network), "
-              "never an agent key")
 # doorman status: an action of the agent's that hasn't ended yet (waiting for the owner, going out) or a send
 # whose end Doorman is still checking (`unknown` with checking())
 OPEN_ENTRY_STATUSES = ("waiting_approval", "approved", "sending", "unknown")
@@ -58,12 +55,10 @@ def create_agent_app(engine: Engine) -> FastAPI:
         if key is None:
             raise Denied(REVOKED, "unauthenticated")
         engine.auth.touch(key)
-        # the network proxy knows a connection only by its source address: this key is the one calling from it
-        engine.egress.client_seen(request.client.host if request.client else None, key["id"])
         if engine.killed() and not request.url.path.startswith(OPEN_WHILE_PAUSED):
             raise Denied(PAUSED, "paused")  # every call, task reports and the event feed included
         if engine.auth.paused(key["id"]) and not request.url.path.startswith(OPEN_WHILE_PAUSED):
-            raise Denied(KEY_PAUSED, "key_paused")  # this key only: a honeytoken, a decoy key or a leak
+            raise Denied(KEY_PAUSED, "key_paused")  # this key only: a honeytoken
         session = engine.auth.session_for(key, x_doorman_session)
         if session["task_id"] and request.url.path not in LEASE_IDLE_PATHS:
             engine.tasks.renew_lease(session)  # working on a task: every call keeps its lease alive
@@ -276,11 +271,6 @@ def create_agent_app(engine: Engine) -> FastAPI:
             outcome = CHANGESET_OUTCOMES.get(cs["status"])
             return {"for": f"changeset:{item_id}", "outcome": outcome or cs["status"], "done": outcome is not None,
                     "changeset": _changeset_for_agent(cs, engine)}
-        if kind == "egress-request":  # the owner's decision on network access (egress/service.py)
-            asked = engine.egress.get_request(session, key, item_id)
-            outcome = EGRESS_OUTCOMES.get(asked["status"])
-            return {"for": f"egress-request:{item_id}", "outcome": outcome or asked["status"],
-                    "done": outcome is not None, "egress_request": asked}
         if kind == "owner-question":  # the owner's answer is their own text: no spotlight
             asked = engine.owner_questions.get(session, key, item_id)
             outcome = OWNER_QUESTION_OUTCOMES.get(asked["status"])
@@ -294,16 +284,14 @@ def create_agent_app(engine: Engine) -> FastAPI:
     @app.get("/v1/wait")
     async def wait_for(target: str = Query(..., alias="for"), wait: float = 0, who=Depends(caller)):
         """doorman wait: follow one action to its end. `for` is entry:<id> (or a bare id), changeset:<id>,
-        question:<id> (the reader's answer), owner-question:<id> (the owner's) or egress-request:<id> (the
-        owner's decision on network access: granted, denied or expired). Answers at once when it has ended,
-        else holds on up to `wait` seconds (at most 60) and answers when it ends: `done` says which. Woken by
+        question:<id> (the reader's answer) or owner-question:<id> (the owner's). Answers at once when it has
+        ended, else holds on up to `wait` seconds (at most 60) and answers when it ends: `done` says which. Woken by
         the same events as the feed; acknowledges nothing."""
         key, session = who
         kind, _, number = target.rpartition(":")
         kind = kind or "entry"
         if kind not in WAIT_KINDS or not number.isdigit():
-            raise Denied("for is entry:<id>, changeset:<id>, question:<id>, owner-question:<id> or "
-                         "egress-request:<id>", "invalid")
+            raise Denied("for is entry:<id>, changeset:<id>, question:<id> or owner-question:<id>", "invalid")
         deadline = time.monotonic() + max(0.0, min(float(wait), MAX_WAIT))
         while True:
             seen = engine.feed.bell.generation
@@ -424,8 +412,7 @@ def create_agent_app(engine: Engine) -> FastAPI:
         """doorman status without an id: what this key has open, in one answer. `approvals`: its writes that
         wait for the owner (or were approved and are going out); `checking`: sends that broke off and that
         Doorman checks itself; `owner_questions`: its questions the owner hasn't answered; `task`: the task
-        this session works on, with its lease; `egress_requests`: its requests for network access the owner
-        hasn't decided. Doesn't renew the lease (LEASE_IDLE_PATHS)."""
+        this session works on, with its lease. Doesn't renew the lease (LEASE_IDLE_PATHS)."""
         key, session = who
         mine = key_sessions(key)
         entries = [e for e in engine.journal.list(status=OPEN_ENTRY_STATUSES, kinds=("action",), limit=500)
@@ -441,7 +428,6 @@ def create_agent_app(engine: Engine) -> FastAPI:
                 "checking": [brief(e) for e in entries if e["status"] == "unknown" and checking(e)],
                 "owner_questions": [q for q in engine.owner_questions.mine(session, key, 100)
                                     if q["status"] == "open"],
-                "egress_requests": [r for r in engine.egress.my_requests(session, key, 100) if r["status"] == "open"],
                 "task":({**_task_for_agent(task, engine), "lease_until": task["lease_until"]}
                          if task and task["status"] == "claimed" else None)}
 
@@ -593,77 +579,6 @@ def create_agent_app(engine: Engine) -> FastAPI:
         _, session = who
         body = unmark(body)
         return {"task_id": engine.tasks.remind(session, body.get("when"), body.get("text"))}
-
-    # ---------------------------------------------------------------- network watch (egress/service.py)
-
-    @app.post("/v1/egress/requests")
-    def request_network(body: dict = Body(...), who=Depends(caller)):
-        """Ask the owner for network access (doorman egress request): {target, reason}. The decision comes as
-        egress_decided in the feed, or with doorman wait egress-request:<id>."""
-        key, session = who
-        return {"egress_request": engine.egress.request_access(session, key, unmark(body))}
-
-    @app.get("/v1/egress/requests")
-    def my_network_requests(limit: int = 20, who=Depends(caller)):
-        key, session = who
-        return {"egress_requests": engine.egress.my_requests(session, key, limit)}
-
-    @app.get("/v1/egress/requests/{rid}")
-    def network_request(rid: int, who=Depends(caller)):
-        key, session = who
-        return {"egress_request": engine.egress.get_request(session, key, rid)}
-
-    @app.get("/v1/egress/blocked")
-    def blocked(limit: int = 20, who=Depends(caller)):
-        """What the proxy blocked for this key lately, newest first (doorman egress blocked)."""
-        key, _ = who
-        return {"blocked": engine.egress.blocked_recent(key, limit)}
-
-    @app.post("/v1/activity")
-    def activity(body: dict = Body(...), who=Depends(caller)):
-        """A tool call starting or ending, from the agent's hooks (doorman activity), so the owner sees which
-        call made which connection."""
-        key, session = who
-        return engine.egress.activity(session, key, body)
-
-    def proxy_caller(authorization: str | None = Header(None)) -> bool:
-        """The network proxy, with its own token (never an agent key, and the proxy's token opens nothing
-        else). Works while Doorman is paused: the proxy keeps blocking and logging then."""
-        token = authorization.split(" ", 1)[1] if authorization and authorization.lower().startswith("bearer ") else None
-        if not engine.egress.token_ok(token):
-            raise Denied(PROXY_ONLY, "unauthenticated")
-        return True
-
-    @app.get("/v1/egress/proxy/policy", dependencies=[Depends(proxy_caller)])
-    def proxy_policy():
-        return engine.egress.policy(seen=True)
-
-    @app.post("/v1/egress/proxy/check", dependencies=[Depends(proxy_caller)])
-    async def proxy_check(body: dict = Body(...)):
-        """Waits (CHECK_WAIT at most, without holding a thread) for the reads queued before it to be
-        fingerprinted; still behind then: `unknown` (the proxy treats it like Doorman being down)."""
-        flushed = await engine.egress.wait_flushed() if isinstance(body, dict) and body.get("prints") else True
-        return await run_in_threadpool(engine.egress.check, body, flushed)
-
-    @app.post("/v1/egress/proxy/log", dependencies=[Depends(proxy_caller)])
-    def proxy_log(body: dict = Body(...)):
-        return {"ok": engine.egress.ingest(body.get("records"))}
-
-    @app.post("/v1/egress/proxy/status", dependencies=[Depends(proxy_caller)])
-    def proxy_status(body: dict = Body(...)):
-        engine.egress.proxy_status(body)
-        return {"ok": True}
-
-    @app.get("/v1/egress/proxy/decoys", dependencies=[Depends(proxy_caller)])
-    def proxy_decoys():
-        """The decoy keys' file for the agent's container: {version, filename, content}; content null (and
-        version "off") while the owner has them switched off. Only ever to the proxy's token."""
-        return engine.egress.decoys_file()
-
-    @app.post("/v1/egress/proxy/tripwire", dependencies=[Depends(proxy_caller)])
-    def proxy_tripwire(body: dict = Body(...)):
-        """The observer saw the decoy file (or its folder) touched: {client_ip, event, path, ts}."""
-        return engine.egress.tripwire(body)
 
     mount_mcp(app)  # the same API for agents that speak MCP: POST /mcp (mcp.py)
     return app

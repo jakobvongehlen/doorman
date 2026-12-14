@@ -35,14 +35,7 @@ def test_the_lock_has_every_dependency_of_the_image_at_an_allowed_version():
 
 
 def test_every_locked_package_carries_a_hash_and_the_reader_matches_doorman():
-    for name in ("requirements.lock", "reader.lock", "egress/requirements.lock"):
+    for name in ("requirements.lock", "reader.lock"):
         text = (ROOT / "deploy" / name).read_text()
         assert text.count("==") == text.count("--hash=sha256:")
     assert _locked(ROOT / "deploy" / "reader.lock")["httpx"] == _locked(ROOT / "deploy" / "requirements.lock")["httpx"]
-
-
-def test_the_egress_proxy_gets_the_mitmproxy_its_addon_is_written_for():
-    pinned = re.search(r'EGRESS_MITMPROXY = "([^"]+)"', (ROOT / "deploy" / "lock.py").read_text()).group(1)
-    locked = _locked(ROOT / "deploy" / "egress" / "requirements.lock")
-    assert locked["mitmproxy"] == pinned, "run deploy/lock.py egress"
-    assert {"mitmproxy-rs", "mitmproxy-linux"} <= set(locked)
