@@ -65,3 +65,11 @@ def test_no_setting_the_example_config_shows_is_taken_for_a_typo(tmp_path):
 def test_settings_the_code_reads_without_a_default_pass(tmp_path):
     config.load(_write(tmp_path, "search_index: {upkeep_seconds: 30}\nsemantic: {enabled: false}\n"
                                  "agent_setup: false\nguard: {threshold: 0.4}\n"))
+
+
+def test_the_removed_network_watchs_section_is_skipped_with_a_warning(tmp_path, caplog):
+    """A doorman.yaml copied from an older example file still has `egress:`: Doorman starts without it."""
+    path = _write(tmp_path, "egress:\n  match_hours: 24\n  categories: {exfil_upload: true}\nhoneytokens: [CANARY-1]\n")
+    loaded = config.load(path)
+    assert "egress" not in loaded and loaded["honeytokens"] == ["CANARY-1"]
+    assert "`egress` is skipped" in caplog.text

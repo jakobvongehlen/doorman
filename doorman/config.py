@@ -3,11 +3,14 @@
 import copy
 import difflib
 import ipaddress
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+log = logging.getLogger(__name__)
 
 DEFAULTS: dict[str, Any] = {
     "data_dir": "./data",
@@ -137,6 +140,9 @@ class PluginsInConfig(ConfigError):
 EXTRA_KEYS = {"semantic", "pseudonymize", "spotlight", "agent_setup"}
 EXTRA_IN_SECTION = {"search_index": {"upkeep_seconds"}}
 NETWORK_LISTS = ("owner_allow_cidrs", "agent_forwarded_from")
+# Sections of features that are gone: an older doorman.yaml (copied from the example file) still has them, so
+# Doorman skips them with a warning in its log rather than refusing to start
+RETIRED = {"egress": "the network watch (egress proxy) was removed"}
 
 
 def _close(name: str, known) -> str:
@@ -184,7 +190,7 @@ def check(data: dict) -> list[str]:
 
 def load(path: str | os.PathLike | None = None, overrides: dict | None = None) -> Config:
     """doorman.yaml over the defaults. A `plugins:` block in it stops this with PluginsInConfig, a key it
-    doesn't know or a value of the wrong shape with ConfigError (check)."""
+    doesn't know or a value of the wrong shape with ConfigError (check); a RETIRED section is skipped."""
     data: dict = {}
     if path:
         with open(path) as fh:
@@ -202,6 +208,10 @@ def load(path: str | os.PathLike | None = None, overrides: dict | None = None) -
             f"kept in doorman.db: remove the `plugins:` block from the file")
     if "plugins" in (overrides or {}):
         raise TypeError("plugins aren't configuration: put them into the database (Registry.put_plugin)")
+    for key, why in RETIRED.items():
+        if key in data:
+            data.pop(key)
+            log.warning("%s: `%s` is skipped, %s; delete that section from the file", path, key, why)
     problems = check(data)
     if problems:
         raise ConfigError(f"{path}: " + "; ".join(problems) + ". Fix the file: a setting Doorman can't read "
